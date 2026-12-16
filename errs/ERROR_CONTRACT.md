@@ -131,7 +131,12 @@ interactive config init; it does not create a new app, fall back to
 registered key returns `authentication/client_assertion_failed` with the same
 re-registration hint. If verification detects corruption after registration,
 `config init` retains the saved profile but exits with an error and no success
-JSON. Locked or unavailable signers retain their existing errors.
+JSON.
+
+During token authentication, locked or unavailable signers and permission failures opening
+the software key or `unlock.lock` return `authentication/client_assertion_failed`.
+The error preserves the cause and provides access guidance. Terminal discovery
+omits this guidance from its fallback reason.
 
 Device authorization sends only the ASI from a Helper pair. A token grant uses
 the ASI and DPoP proof from the same Helper response. An incompatible provider selection returns `config/invalid_config`
@@ -147,7 +152,7 @@ When every configured enterprise candidate is unavailable locally, the CLI warns
 When Terminal discovery fails for any reason (except caller cancellation), the CLI warns and continues once with ordinary application authentication during `config init`, `auth login` including `--device-code` resumption, tenant token issuance, UAT refresh, and OpenAPI challenge recovery.
 If either fallback fails with a `policy` error, the CLI preserves the upstream policy fields and appends the local provider or Terminal lookup failure reason to `hint`. This reason also accompanies a later `21001`, `21002`, or `99991684` rejection during device login polling, the subsequent `user_info` check, or the setup probe.
 
-`config init` saves the profile before Terminal discovery, token acquisition, and the resource probe. A timeout, transport failure, or transient server failure during verification produces a warning on stderr and exits successfully. A classified token error (including HTTP 429) or an explicit policy rejection keeps its structured error and exit code. The saved profile is retained in either case.
+`config init` saves the profile before Terminal discovery, token acquisition, and the resource probe. A timeout, transport failure, transient server failure, or local software key permission failure during verification produces a warning on stderr and exits successfully. Other classified token errors (including HTTP 429) and explicit policy rejections keep their structured error and exit code. The saved profile is retained in either case.
 
 `auth status --verify` and online `doctor` share the same identity checks. For local credentials they use normal TAT acquisition and UAT refresh. An OpenAPI `21002` or `99991684` challenge allows one recovery attempt for the same identity.
 
