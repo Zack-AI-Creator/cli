@@ -132,17 +132,17 @@ func ResolveEndpoints(brand LarkBrand) Endpoints {
 	switch ParseBrand(string(brand)) {
 	case BrandLark:
 		return Endpoints{
-			Open:     "https://open.larksuite.com",
-			Accounts: "https://accounts.larksuite.com",
-			MCP:      "https://mcp.larksuite.com",
-			AppLink:  "https://applink.larksuite.com",
+			Open:     "https://open.larksuite-pre.com",
+			Accounts: "https://accounts.larksuite-pre.com",
+			MCP:      "https://mcp.larksuite-pre.com",
+			AppLink:  "https://applink.larksuite-pre.com",
 		}
 	default:
 		return Endpoints{
-			Open:     "https://open.feishu.cn",
-			Accounts: "https://accounts.feishu.cn",
-			MCP:      "https://mcp.feishu.cn",
-			AppLink:  "https://applink.feishu.cn",
+			Open:     "https://open.feishu-pre.cn",
+			Accounts: "https://accounts.feishu-pre.cn",
+			MCP:      "https://mcp.feishu-pre.cn",
+			AppLink:  "https://applink.feishu-pre.cn",
 		}
 	}
 }
