@@ -27,7 +27,7 @@ import (
 	"github.com/larksuite/cli/internal/recovery"
 )
 
-const PathDeviceFlowConfiguration = "/oauth/v1/device_flow_configuration"
+const PathDeviceFlowConfiguration = "/oauth/v1/client_config"
 
 type terminalCandidate struct {
 	AssertionType              string `json:"assertion_type"`
