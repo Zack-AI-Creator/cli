@@ -435,7 +435,14 @@ func updateExistingProfileWithoutSecret(existing *core.MultiAppConfig, profileNa
 		}
 	}
 
-	if app.AppId != appID {
+	if app.AuthMethod == core.AuthMethodPrivateKeyJWTLocalKeyPair {
+		if app.AppId != appID {
+			return errs.NewValidationError(errs.SubtypeInvalidArgument, "cannot reuse the existing signing key for a different App ID").WithParam("--app-id")
+		}
+		if core.ParseBrand(string(app.Brand)) != brand {
+			return errs.NewValidationError(errs.SubtypeInvalidArgument, "cannot reuse the existing signing key for a different brand").WithParam("--brand")
+		}
+	} else if app.AppId != appID {
 		return errs.NewValidationError(errs.SubtypeInvalidArgument, "App Secret cannot be empty when changing App ID").
 			WithParam("--app-secret")
 	}
@@ -768,11 +775,11 @@ func finishInitWithProbe(opts *ConfigInitOptions, result *configInitResult, save
 		if err != nil {
 			return err
 		}
-		if cfg.AppID != result.AppID || cfg.Brand != result.Brand {
-			return errs.NewValidationError(errs.SubtypeInvalidArgument, "App Secret cannot be empty when changing App ID or brand").WithParam("--app-secret")
-		}
 		if cfg.AuthMethod == core.AuthMethodPrivateKeyJWTLocalKeyPair {
 			return save()
+		}
+		if cfg.AppID != result.AppID || cfg.Brand != result.Brand {
+			return errs.NewValidationError(errs.SubtypeInvalidArgument, "App Secret cannot be empty when changing App ID or brand").WithParam("--app-secret")
 		}
 		ca.AppSecret = cfg.AppSecret
 	}

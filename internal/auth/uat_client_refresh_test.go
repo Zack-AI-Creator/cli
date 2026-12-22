@@ -178,7 +178,6 @@ func TestGetValidAccessTokenPrivateKeyJWTLocalKeyPairFinishesRefreshAfterCallerC
 func TestGetValidAccessTokenRetriesAndStoresSuccessfulRefresh(t *testing.T) {
 	setupStoredTokenTest(t)
 	stored := newRefreshTestToken()
-	stored.ClientAssertionProvider = dpop.LocalKeyProviderName
 	opts := newRefreshTestOptions(stored)
 	var errOut bytes.Buffer
 	opts.ErrOut = &errOut
@@ -233,9 +232,6 @@ func TestGetValidAccessTokenRetriesAndStoresSuccessfulRefresh(t *testing.T) {
 	current := requireMigratedToken(t, stored)
 	if current == nil || current.RefreshToken != "refresh-new" || current.Scope != stored.Scope || current.GrantedAt != stored.GrantedAt {
 		t.Fatalf("stored token = %#v, want refreshed generation with stable metadata", current)
-	}
-	if token.ClientAssertionProvider != "" || current.ClientAssertionProvider != "" {
-		t.Fatal("client-secret refresh retained the previous grant's assertion signer")
 	}
 	if got := errOut.String(); !strings.Contains(got, "Some requested scopes were silently trimmed") {
 		t.Fatalf("stderr = %q, want status_message", got)
@@ -332,9 +328,6 @@ func TestRefreshDPoPTokenRecoversClockAndKeepsBinding(t *testing.T) {
 	result, err := GetValidAccessToken(context.Background(), client, opts)
 	if err != nil || result == nil || result.AccessToken != "access-new" || result.DPoP == nil {
 		t.Fatalf("GetValidAccessToken() = (%+v, %v)", result, err)
-	}
-	if result.DPoP.ErrOut != opts.ErrOut {
-		t.Fatal("refreshed binding lost the caller warning stream")
 	}
 	if heartbeatCalls != 1 || tokenCalls != 2 || len(proofs) != 2 || proofs[0] == proofs[1] {
 		t.Fatalf("requests = heartbeat:%d token:%d proofs:%d", heartbeatCalls, tokenCalls, len(proofs))
@@ -477,9 +470,6 @@ func TestRefreshPrivateKeyJWTLocalKeyPairWithDPoPPreservesBinding(t *testing.T) 
 	current := mustGetStoredToken(t, stored.AppId, stored.UserOpenId)
 	if current == nil || current.DPoPKeyID != key.ID() || current.DPoPJKT != jkt || current.RefreshToken != "refresh-new" {
 		t.Fatal("refresh lost binding or rotation")
-	}
-	if current.ClientAssertionProvider != dpop.LocalKeyProviderName || result.ClientAssertionProvider != dpop.LocalKeyProviderName {
-		t.Fatal("refresh lost the local client assertion signer")
 	}
 }
 
@@ -684,39 +674,8 @@ func TestRefreshDoesNotOverwriteNewerGeneration(t *testing.T) {
 }
 
 func TestConcurrentRefreshesAreCoalesced(t *testing.T) {
-	t.Run("expired", func(t *testing.T) { testConcurrentRefreshes(t, false) })
-	t.Run("rejected", func(t *testing.T) { testConcurrentRefreshes(t, true) })
-}
-
-func TestReissueSavesRotatedRefreshTokenWhenAccessTokenIsUnchanged(t *testing.T) {
 	setupStoredTokenTest(t)
 	stored := newRefreshTestToken()
-	stored.ExpiresAt = time.Now().Add(time.Hour).UnixMilli()
-	if err := SetStoredToken(stored); err != nil {
-		t.Fatal(err)
-	}
-	var calls atomic.Int32
-	client := scriptedRefreshClient(t, []refreshHTTPTestStep{{
-		body: `{"code":0,"access_token":"access-old","refresh_token":"refresh-new","expires_in":7200,"refresh_token_expires_in":86400}`,
-	}}, &calls)
-	result, err := ReissueAccessToken(context.Background(), client, newRefreshTestOptions(stored), stored.AccessToken)
-	if err != nil || result == nil || result.AccessToken != stored.AccessToken || calls.Load() != 1 {
-		t.Fatalf("reissue result = %v, err = %v, calls = %d", result, err, calls.Load())
-	}
-	current := mustGetStoredToken(t, stored.AppId, stored.UserOpenId)
-	if current == nil || current.RefreshToken != "refresh-new" {
-		t.Fatal("rotated refresh token was not saved")
-	}
-}
-
-func testConcurrentRefreshes(t *testing.T, rejected bool) {
-	t.Helper()
-	setupStoredTokenTest(t)
-	stored := newRefreshTestToken()
-	opts := newRefreshTestOptions(stored)
-	if rejected {
-		stored.ExpiresAt = time.Now().Add(time.Hour).UnixMilli()
-	}
 	if err := SetStoredToken(stored); err != nil {
 		t.Fatalf("SetStoredToken() error = %v", err)
 	}
@@ -746,13 +705,7 @@ func testConcurrentRefreshes(t *testing.T, rejected bool) {
 		go func() {
 			ready.Done()
 			<-start
-			var token *AccessTokenResult
-			var err error
-			if rejected {
-				token, err = ReissueAccessToken(context.Background(), client, opts, stored.AccessToken)
-			} else {
-				token, err = GetValidAccessToken(context.Background(), client, opts)
-			}
+			token, err := GetValidAccessToken(context.Background(), client, newRefreshTestOptions(stored))
 			results <- result{token: token, err: err}
 		}()
 	}

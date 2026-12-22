@@ -619,10 +619,11 @@ func newLoginDeviceFlow(ctx context.Context, f *cmdutil.Factory, config *core.Cl
 		ErrOut:     f.IOStreams.ErrOut,
 		DPoPMode:   core.DPoPModeDisabled,
 	}
-	if config.CredentialSource == core.CredentialSourceLocal {
+	localCredentials := config.CredentialSource == "" || config.CredentialSource == core.CredentialSourceLocal
+	if localCredentials {
 		flow.DPoPMode = config.DPoPMode
 	}
-	if f.QueryTerminalConfig != nil && (config.CredentialSource == "" || config.CredentialSource == core.CredentialSourceLocal) {
+	if f.QueryTerminalConfig != nil && localCredentials {
 		flow.Policy, err = f.QueryTerminalConfig(ctx, httpClient, config.Brand, ca)
 		if err != nil {
 			flow.Policy, err = larkauth.ContinueAfterTerminalLookupFailure(ctx, err, f.IOStreams.ErrOut)

@@ -22,10 +22,10 @@ func dial(ctx context.Context, endpoint string) (net.Conn, error) {
 		return nil, errors.New("auth-helper endpoint must be a local named pipe")
 	}
 	// Request only pipe read/write data access (not GENERIC_READ|GENERIC_WRITE,
-	// which also asks for FILE_WRITE_ATTRIBUTES/READ_CONTROL denied by hardened
-	// Auth-Helper pipe DACLs) and SECURITY_IDENTIFICATION so Auth-Helper can
-	// verify the caller's token via ImpersonateNamedPipeClient + OpenThreadToken
-	// without granting resource impersonation.
+	// which also asks for FILE_WRITE_ATTRIBUTES/READ_CONTROL) and
+	// SECURITY_IDENTIFICATION so Auth-Helper can verify the caller's token via
+	// ImpersonateNamedPipeClient + OpenThreadToken without granting resource
+	// impersonation.
 	conn, err := winio.DialPipeAccessImpLevel(
 		ctx,
 		endpoint,

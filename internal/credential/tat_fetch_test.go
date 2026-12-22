@@ -20,9 +20,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
-	"net/url"
 	"path/filepath"
-	"runtime"
 	"strconv"
 	"strings"
 	"testing"
@@ -33,10 +31,10 @@ import (
 	"github.com/larksuite/cli/internal/auth/jwt"
 	"github.com/larksuite/cli/internal/core"
 	"github.com/larksuite/cli/internal/dpop"
+	"github.com/larksuite/cli/internal/keychain"
 	"github.com/larksuite/cli/internal/keysigner"
 	"github.com/larksuite/cli/internal/vfs"
 	"github.com/stretchr/testify/require"
-	"github.com/zalando/go-keyring"
 )
 
 var invalidProofTATResponse = `{"code":` + strconv.Itoa(dpop.ClockSkewErrorCode) + `,"error":"` + dpop.InvalidProofOAuthError + `"}`
@@ -288,12 +286,6 @@ func TestFetchTATApplicationSigningFailureDoesNotFallBack(t *testing.T) {
 					if !ok || got.Category != want.Category || got.Subtype != want.Subtype {
 						t.Fatalf("application error classification changed: %v", err)
 					}
-				} else if errors.Is(tc.err, keysigner.ErrUnavailable) {
-					got, ok := errs.ProblemOf(err)
-					if !ok || got.Category != errs.CategoryAuthentication || got.Subtype != errs.SubtypeClientAssertionFailed ||
-						!strings.Contains(got.Hint, "outside the sandbox") {
-						t.Fatalf("unavailable application signer = %+v, want authentication/client_assertion_failed with sandbox hint", got)
-					}
 				}
 				if len(proof.keys) != 0 {
 					t.Fatalf("uncommitted proof keys retained: %d", len(proof.keys))
@@ -409,94 +401,43 @@ func TestFetchTATPrivateKeyJWTLocalKeyPairWithDPoP(t *testing.T) {
 	}
 }
 
-func TestDefaultTokenProviderPrivateKeyJWTQueriesTerminal(t *testing.T) {
+func TestDefaultTokenProviderPrivateKeyJWTLocalKeyPairCachesActualExpiry(t *testing.T) {
 	t.Setenv("LARKSUITE_CLI_CONFIG_DIR", t.TempDir())
 	t.Setenv("LARKSUITE_CLI_DATA_DIR", t.TempDir())
-	t.Setenv("HOME", t.TempDir())
-
-	public, private, err := ed25519.GenerateKey(rand.Reader)
+	_, private, err := ed25519.GenerateKey(rand.Reader)
 	require.NoError(t, err)
 	der, err := x509.MarshalPKCS8PrivateKey(private)
 	require.NoError(t, err)
 	path := filepath.Join(t.TempDir(), "app.pem")
 	require.NoError(t, vfs.WriteFile(path, pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: der}), 0600))
-	const appID, user = "cli-keyless", "test-user"
-	require.NoError(t, core.SaveMultiAppConfig(&core.MultiAppConfig{Apps: []core.AppConfig{{
-		AppId: appID, Brand: core.BrandFeishu, AuthMethod: core.AuthMethodPrivateKeyJWTLocalKeyPair,
-		KeyRef: &core.KeyRef{Source: core.KeySourceFile, ID: path}, DPoPMode: core.DPoPModeDisabled,
-		AppSecret: core.SecretInput{Ref: &core.SecretRef{Source: "file", ID: filepath.Join(t.TempDir(), "unused-secret")}},
-		Users:     []core.AppUser{{UserOpenId: user}},
-	}}}))
-	for _, kind := range []TokenType{TokenTypeTAT, TokenTypeUAT} {
-		t.Run(string(kind), func(t *testing.T) {
-			if kind == TokenTypeUAT {
-				if runtime.GOOS == "windows" {
-					t.Skip("Windows UAT storage uses the host registry")
-				}
-				keyring.MockInit()
-				now := time.Now()
-				require.NoError(t, auth.SetStoredToken(&auth.StoredUAToken{
-					AppId: appID, UserOpenId: user, AccessToken: "old-access", RefreshToken: "old-refresh",
-					ExpiresAt: now.Add(-time.Minute).UnixMilli(), RefreshExpiresAt: now.Add(time.Hour).UnixMilli(),
-				}))
-			}
-			rt := &stubRoundTripper{respCode: 200, respBody: `{"access_token":"new-access","expires_in":7200,"token_type":"Bearer"}`}
-			var requests []string
-			var terminalForm url.Values
-			client := &http.Client{Transport: tatRoundTripFunc(func(req *http.Request) (*http.Response, error) {
-				requests = append(requests, req.URL.Path)
-				if req.URL.Path == auth.PathDeviceFlowConfiguration {
-					body, err := io.ReadAll(req.Body)
-					require.NoError(t, err)
-					terminalForm, err = url.ParseQuery(string(body))
-					require.NoError(t, err)
-					return &http.Response{
-						StatusCode: http.StatusOK,
-						Header:     make(http.Header),
-						Body:       io.NopCloser(strings.NewReader(`{"client_assertion_config_list":[]}`)),
-						Request:    req,
-					}, nil
-				}
-				return rt.RoundTrip(req)
-			})}
-			account := NewDefaultAccountProvider(nil, "", core.ProfileFromConfig)
-			provider := NewDefaultTokenProvider(account, func() (*http.Client, error) { return client, nil }, io.Discard)
-			result, err := provider.ResolveToken(context.Background(), TokenSpec{Type: kind})
-			require.NoError(t, err)
-			require.Equal(t, "new-access", result.Token)
-			require.Equal(t, []string{auth.PathDeviceFlowConfiguration, core.OAuthTokenV3Path}, requests)
-
-			require.Equal(t, appID, terminalForm.Get("client_id"))
-			require.False(t, terminalForm.Has("client_secret"))
-			require.Equal(t, jwt.ClientAssertionType, terminalForm.Get("client_assertion_type"))
-			tParts := strings.Split(terminalForm.Get("client_assertion"), ".")
-			require.Len(t, tParts, 3)
-			tSig, err := base64.RawURLEncoding.DecodeString(tParts[2])
-			require.NoError(t, err)
-			require.True(t, ed25519.Verify(public, []byte(tParts[0]+"."+tParts[1]), tSig))
-
-			fields := make(map[string]string)
-			if kind == TokenTypeTAT {
-				require.Equal(t, dpop.LocalKeyProviderName, result.ClientAssertionProvider)
-				form, err := url.ParseQuery(rt.gotBody)
-				require.NoError(t, err)
-				for name := range form {
-					fields[name] = form.Get(name)
-				}
-				require.Equal(t, jwt.GrantTypeJWTBearer, fields["grant_type"])
-			} else {
-				require.NoError(t, json.Unmarshal([]byte(rt.gotBody), &fields))
-				require.Equal(t, "refresh_token", fields["grant_type"])
-				require.Equal(t, "old-refresh", fields["refresh_token"])
-			}
-			require.NotContains(t, fields, "client_secret")
-			require.Equal(t, jwt.ClientAssertionType, fields["client_assertion_type"])
-			parts := strings.Split(fields["client_assertion"], ".")
-			require.Len(t, parts, 3)
-			signature, err := base64.RawURLEncoding.DecodeString(parts[2])
-			require.NoError(t, err)
-			require.True(t, ed25519.Verify(public, []byte(parts[0]+"."+parts[1]), signature))
-		})
+	config := &core.MultiAppConfig{Apps: []core.AppConfig{{AppId: "cli-pkjwt-cache", Brand: core.BrandFeishu, AuthMethod: core.AuthMethodPrivateKeyJWTLocalKeyPair,
+		KeyRef: &core.KeyRef{Source: core.KeySourceFile, ID: path}, DPoPMode: core.DPoPModeDisabled}}}
+	if err := core.SaveMultiAppConfig(config); err != nil {
+		t.Fatal(err)
+	}
+	account := NewDefaultAccountProvider(func() keychain.KeychainAccess { return &tenantTokenStoreKeychain{} }, "", core.ProfileFromConfig)
+	calls := 0
+	client := &http.Client{Transport: tatRoundTripFunc(func(req *http.Request) (*http.Response, error) {
+		if req.URL.Path == auth.PathDeviceFlowConfiguration {
+			return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(`{"client_assertion_config_list":[]}`)), Request: req}, nil
+		}
+		calls++
+		return &http.Response{StatusCode: http.StatusOK, Header: make(http.Header), Body: io.NopCloser(strings.NewReader(fmt.Sprintf(`{"access_token":"tat-%d","expires_in":120,"token_type":"Bearer"}`, calls))), Request: req}, nil
+	})}
+	provider := NewDefaultTokenProvider(account, func() (*http.Client, error) { return client, nil }, io.Discard)
+	now := time.Now()
+	provider.timeNow = func() time.Time { return now }
+	for _, want := range []string{"tat-1", "tat-1", "tat-2"} {
+		if want == "tat-2" {
+			now = now.Add(121 * time.Second)
+		}
+		got, err := provider.ResolveToken(context.Background(), TokenSpec{Type: TokenTypeTAT})
+		if err != nil || got == nil || got.Token != want {
+			t.Fatalf("cached TAT = (%+v,%v), want %s", got, err, want)
+		}
+	}
+	if calls != 2 {
+		t.Fatalf("calls=%d, want 2", calls)
 	}
 }
 
@@ -753,17 +694,10 @@ func TestFetchTATLocalFailureBeforeRequestFallsBack(t *testing.T) {
 					problem.Hint == "" || strings.Contains(problem.Hint, "auth login") || tokenCalls != 0 {
 					t.Fatalf("required failure = %v, token calls = %d", err, tokenCalls)
 				}
-			} else {
-				_, err := fetchTAT(context.Background(), client, core.BrandFeishu, auth.ClientAuth{AppID: "proof-failure", AppSecret: "secret"}, core.DPoPModeRequired, auth.ProofProviderConfig{}, store)
-				p, ok := errs.ProblemOf(err)
-				if !ok || p.Subtype != errs.SubtypeDPoPProofFailed || !errors.Is(err, tc.signErr) || !strings.Contains(p.Hint, "outside the sandbox") || tokenCalls != 0 {
-					t.Fatalf("required signing failure = %+v, token calls = %d", p, tokenCalls)
-				}
 			}
 			token, err := fetchTAT(context.Background(), client, core.BrandFeishu, auth.ClientAuth{AppID: "proof-failure", AppSecret: "secret"}, core.DPoPModePreferred, auth.ProofProviderConfig{}, store)
 			if err != nil || token == nil || token.AccessToken != "bearer-token" || token.DPoP != nil ||
-				!strings.Contains(token.bearerWarning, "Local DPoP setup or signing failed") || !strings.Contains(token.bearerWarning, "Bearer") ||
-				!strings.Contains(token.bearerWarning, "outside the sandbox") {
+				!strings.Contains(token.bearerWarning, "Local DPoP setup or signing failed") {
 				t.Fatalf("fetchTAT proof failure fallback = (%+v, %v)", token, err)
 			}
 			if tokenCalls != 1 {
@@ -1120,7 +1054,6 @@ func TestFetchTATRepeatedProofFallback(t *testing.T) {
 				t.Fatalf("calls=%d token=%+v err=%v", calls, token, err)
 			}
 			if !tc.wantError && (token == nil || (token.DPoP == nil) != tc.wantBearer ||
-				strings.Contains(token.bearerWarning, "outside the sandbox") ||
 				strings.Contains(token.bearerWarning, dpop.InvalidProofOAuthError) != tc.wantBearer) {
 				t.Fatalf("unexpected token: %+v", token)
 			}

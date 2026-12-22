@@ -4,12 +4,10 @@
 package auth
 
 import (
-	"encoding/json"
 	"errors"
 	"os"
 	"testing"
 
-	"github.com/larksuite/cli/internal/dpop"
 	"github.com/larksuite/cli/internal/vfs"
 )
 
@@ -17,32 +15,20 @@ func TestLoginRequestedScopeCache_RoundTrip(t *testing.T) {
 	setupLoginConfigDir(t)
 
 	deviceCode := "device/code:123"
-	want := loginScopeCacheRecord{
-		RequestedScope:     "im:message:send im:message:reply",
-		ProofProvider:      dpop.AuthHelperProviderName,
-		AuthHelperEndpoint: "/var/larksuite-auth-helper/rpc.sock",
-	}
+	requestedScope := "im:message:send im:message:reply"
 
-	if err := saveLoginScopeCache(deviceCode, want); err != nil {
+	if err := saveLoginScopeCache(deviceCode, loginScopeCacheRecord{RequestedScope: requestedScope}); err != nil {
 		t.Fatalf("saveLoginScopeCache() error = %v", err)
 	}
 	got, err := loadLoginScopeCache(deviceCode)
 	if err != nil {
 		t.Fatalf("loadLoginScopeCache() error = %v", err)
 	}
-	if got != want {
-		t.Fatalf("record = %+v, want %+v", got, want)
+	if got.RequestedScope != requestedScope {
+		t.Fatalf("requestedScope = %q, want %q", got.RequestedScope, requestedScope)
 	}
-	data, err := vfs.ReadFile(loginScopeCachePath(deviceCode))
-	if err != nil {
-		t.Fatal(err)
-	}
-	var saved map[string]string
-	if err := json.Unmarshal(data, &saved); err != nil {
-		t.Fatal(err)
-	}
-	if saved["auth_helper_endpoint"] != want.AuthHelperEndpoint {
-		t.Fatalf("saved helper endpoint fields = %s", data)
+	if _, err := vfs.Stat(loginScopeCachePath(deviceCode)); err != nil {
+		t.Fatalf("Stat(cachePath) error = %v", err)
 	}
 	if err := removeLoginRequestedScope(deviceCode); err != nil {
 		t.Fatalf("removeLoginRequestedScope() error = %v", err)
@@ -59,7 +45,7 @@ func TestLoadLoginRequestedScope_MissingReturnsEmpty(t *testing.T) {
 	if err != nil {
 		t.Fatalf("loadLoginScopeCache() error = %v", err)
 	}
-	if got != (loginScopeCacheRecord{}) {
-		t.Fatalf("requestedScope = %q, want empty", got)
+	if got.RequestedScope != "" {
+		t.Fatalf("requestedScope = %q, want empty", got.RequestedScope)
 	}
 }

@@ -161,7 +161,10 @@ func (opts *UATCallOptions) ensureTerminalConfig(ctx context.Context, httpClient
 		return nil
 	}
 	ca := ClientAuth{AppID: opts.AppId, AppSecret: opts.AppSecret, AssertionProvider: opts.AssertionProvider}
-	policy, err := opts.QueryTerminalConfig(ctx, httpClient, opts.Domain, ca)
+	// Refresh can hold the account lock here. Bound discovery independently of token rotation.
+	lookupCtx, cancel := context.WithTimeout(ctx, uatTerminalLookupTimeout)
+	policy, err := opts.QueryTerminalConfig(lookupCtx, httpClient, opts.Domain, ca)
+	cancel()
 	if err != nil {
 		policy, err = ContinueAfterTerminalLookupFailure(ctx, err, opts.ErrOut)
 	}
@@ -322,10 +325,11 @@ func clearExpiredStoredToken(opts UATCallOptions, errOut io.Writer, stored *Stor
 }
 
 const (
-	refreshMaxAttempts  = 2
-	uatRefreshTimeout   = 60 * time.Second
-	uatClockSyncTTL     = 5 * time.Minute
-	uatClockSyncTimeout = 5 * time.Second
+	refreshMaxAttempts       = 2
+	uatTerminalLookupTimeout = 5 * time.Second
+	uatRefreshTimeout        = 60 * time.Second
+	uatClockSyncTTL          = 5 * time.Minute
+	uatClockSyncTimeout      = 5 * time.Second
 )
 
 type refreshRequest struct {

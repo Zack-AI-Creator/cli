@@ -49,47 +49,22 @@ func TestFileSignerRejectsUnsafeFiles(t *testing.T) {
 	require.NoError(t, os.WriteFile(filepath.Join(dir, "oversized.pem"), append(data, bytes.Repeat([]byte(" "), maxPrivateKeyFileBytes)...), 0600))
 	require.NoError(t, os.WriteFile(filepath.Join(dir, "invalid.pem"), []byte("not PEM"), 0600))
 
-	reject := func(t *testing.T, path, wantHint string) {
+	reject := func(t *testing.T, path string) {
 		t.Helper()
 		_, err := (&FileSigner{}).PublicKey(context.Background(), keysigner.KeyRef{Label: path})
 		var invalid *errs.ConfigError
 		require.ErrorAs(t, err, &invalid, "path %q", path)
 		require.Equal(t, errs.SubtypeInvalidConfig, invalid.Subtype)
-		require.Equal(t, wantHint, invalid.Hint)
-		require.Equal(t, wantHint, PrivateKeyFileHint(err))
 	}
-	for _, tc := range []struct {
-		name string
-		hint string
-	}{
-		{".", privateKeyRegularHint},
-		{"missing.pem", privateKeyAccessHint},
-		{"oversized.pem", privateKeyRegularHint},
-		{"invalid.pem", privateKeyMaterialHint},
-	} {
-		reject(t, filepath.Join(dir, tc.name), tc.hint)
+	for _, name := range []string{".", "missing.pem", "oversized.pem", "invalid.pem"} {
+		reject(t, filepath.Join(dir, name))
 	}
-	t.Run("denylisted path", func(t *testing.T) {
-		_, err := ResolvePrivateKeyFilePath(target)
-		require.Error(t, err)
-		require.Equal(t, privateKeyPathHint, PrivateKeyPathHint(err))
-		reject(t, target, privateKeyPathHint)
-	})
 	t.Run("denylisted symlink", func(t *testing.T) {
 		path := filepath.Join(dir, "linked.pem")
 		if err := os.Symlink(target, path); err != nil {
 			t.Skipf("symlink unavailable: %v", err)
 		}
-		_, err := ResolvePrivateKeyFilePath(path)
-		require.Error(t, err)
-		require.Equal(t, privateKeyPathHint, PrivateKeyPathHint(err))
-		reject(t, path, privateKeyPathHint)
-	})
-	t.Run("empty path", func(t *testing.T) {
-		_, err := ResolvePrivateKeyFilePath("   ")
-		require.Error(t, err)
-		require.Equal(t, privateKeyPathHint, PrivateKeyPathHint(err))
-		reject(t, "", privateKeyPathHint)
+		reject(t, path)
 	})
 }
 

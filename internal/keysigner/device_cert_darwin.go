@@ -119,8 +119,8 @@ func deviceCertificateDER(cert uintptr) ([]byte, error) {
 	return bytes.Clone(unsafe.Slice((*byte)(p), size)), nil
 }
 
-// Ask Security.framework for the locally available chain. The recipient owns
-// tenant trust and revocation decisions; an untrusted chain can still be presented.
+// keychainDeviceChain returns the locally available certificate chain as DER
+// without fetching intermediates over the network.
 func keychainDeviceChain(cert uintptr) ([][]byte, error) {
 	policy := secPolicyCreateBasicX509()
 	if policy == 0 {

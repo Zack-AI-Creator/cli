@@ -69,7 +69,7 @@ const (
 	TokenRefresh TokenOperation = "refresh"
 )
 
-// AssertionBody encodes a grant with the ASI returned alongside its DPoP proof.
+// AssertionBody encodes a grant with the client assertion returned alongside its DPoP proof.
 type AssertionBody func(assertion string) ([]byte, error)
 
 type pairedTokenRequest struct {
@@ -175,7 +175,7 @@ func (p *tokenEndpointProof) signPair(ctx context.Context, req *http.Request) er
 	closeRequestBody(req)
 	req.Body = io.NopCloser(bytes.NewReader(payload))
 	req.ContentLength = int64(len(payload))
-	// Redirects and transparent retries must not replay the ASI. A retry above
+	// Redirects and transparent retries must not replay the client assertion. A retry above
 	// Transport can reconstruct the entire grant from the paired body encoder.
 	req.GetBody = nil
 	req.Header.Set(ProofHeader, proofs.Proof)

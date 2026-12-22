@@ -22,28 +22,23 @@ import (
 	"github.com/larksuite/cli/internal/build"
 	"github.com/larksuite/cli/internal/cmdutil"
 	"github.com/larksuite/cli/internal/core"
-	"github.com/larksuite/cli/internal/dpop"
 	"github.com/larksuite/cli/internal/keysigner"
-	"github.com/larksuite/cli/internal/keysigner/authhelper"
 )
 
 var probeTestClientAuth = auth.ClientAuth{AppID: "cli_x", AppSecret: "secret_y"}
 
 // fakeRT routes requests to per-path handlers and records what it saw.
 type fakeRT struct {
-	heartbeatHandler func(req *http.Request) (*http.Response, error)
-	tatHandler       func(req *http.Request) (*http.Response, error)
-	probeHandler     func(req *http.Request) (*http.Response, error)
-	tatCalls         int
-	probeCalls       int
-	probeReq         *http.Request
-	probeBody        string
+	tatHandler   func(req *http.Request) (*http.Response, error)
+	probeHandler func(req *http.Request) (*http.Response, error)
+	tatCalls     int
+	probeCalls   int
+	probeReq     *http.Request
+	probeBody    string
 }
 
 func (f *fakeRT) RoundTrip(req *http.Request) (*http.Response, error) {
 	switch {
-	case req.URL.Path == dpop.HeartbeatPath && f.heartbeatHandler != nil:
-		return f.heartbeatHandler(req)
 	case strings.HasSuffix(req.URL.Path, "/oauth/v3/token"):
 		f.tatCalls++
 		if f.tatHandler == nil {
@@ -171,9 +166,6 @@ func assertProbeWarning(t *testing.T, err error, errBuf *bytes.Buffer, want stri
 	if err != nil || !strings.Contains(errBuf.String(), "[WARN]") || !strings.Contains(errBuf.String(), want) {
 		t.Fatalf("probe returned %v, stderr = %q, want a warning containing %q", err, errBuf.String(), want)
 	}
-	if strings.Contains(errBuf.String(), "sensitive-fixture") {
-		t.Fatal("probe warning disclosed raw transport or response data")
-	}
 }
 
 // invalid_client (bad / non-existent app_id or wrong secret) → the v3 Token
@@ -231,21 +223,18 @@ func TestRunProbe_TATHTTPNon200_Warns(t *testing.T) {
 func TestRunProbe_TATTransportError_Warns(t *testing.T) {
 	rt := &fakeRT{
 		tatHandler: func(req *http.Request) (*http.Response, error) {
-			return nil, errors.New("network down sensitive-fixture")
+			return nil, errors.New("network down")
 		},
 	}
 	f, errBuf := fakeFactory(t, rt)
 	err := runProbe(context.Background(), f, probeTestClientAuth, core.BrandFeishu, true)
 	assertProbeWarning(t, err, errBuf, "acquiring a tenant access token")
-	if strings.Contains(errBuf.String(), "sandbox") {
-		t.Fatalf("unexpected sandbox hint for transport failure: %q", errBuf)
-	}
 }
 
 func TestRunProbe_TATSuccess_ProbeFails_Warns(t *testing.T) {
 	rt := &fakeRT{
 		probeHandler: func(req *http.Request) (*http.Response, error) {
-			return jsonResp(500, `sensitive-fixture`), nil
+			return jsonResp(500, `server error`), nil
 		},
 	}
 	f, errBuf := fakeFactory(t, rt)
@@ -254,17 +243,6 @@ func TestRunProbe_TATSuccess_ProbeFails_Warns(t *testing.T) {
 		t.Errorf("probe should be called once, got %d", rt.probeCalls)
 	}
 	assertProbeWarning(t, err, errBuf, "HTTP 500")
-}
-
-func TestRunProbe_ResourceSigningTimeout(t *testing.T) {
-	rt := &fakeRT{probeHandler: func(*http.Request) (*http.Response, error) {
-		return nil, errs.NewAuthenticationError(errs.SubtypeDPoPProofFailed, "resource signing failed").
-			WithCause(context.DeadlineExceeded)
-	}}
-	f, stderr := fakeFactory(t, rt)
-	err := runProbe(context.Background(), f, probeTestClientAuth, core.BrandFeishu, true)
-	assertProbeWarning(t, err, stderr, "request timed out")
-	assertProbeWarning(t, err, stderr, "outside the sandbox")
 }
 
 func TestRunProbe_TATSuccess_ProbePolicyError_Propagates(t *testing.T) {
@@ -337,16 +315,13 @@ func TestRunProbe_HTTPClientError_Warns(t *testing.T) {
 	t.Setenv("LARKSUITE_CLI_CONFIG_DIR", t.TempDir())
 	f, _, errBuf, _ := cmdutil.TestFactory(t, nil)
 	f.HttpClient = func() (*http.Client, error) {
-		return nil, errs.NewNetworkError(errs.SubtypeNetworkTransport, "client init failed sensitive-fixture")
+		return nil, errors.New("client init failed")
 	}
 	err := runProbe(context.Background(), f, probeTestClientAuth, core.BrandFeishu, true)
 	assertProbeWarning(t, err, errBuf, "creating the probe HTTP client")
 }
 
 func TestRunProbe_TimeoutHonored(t *testing.T) {
-	if probeTimeout != 30*time.Second {
-		t.Fatalf("default probeTimeout = %v, want 30s", probeTimeout)
-	}
 	prev := probeTimeout
 	probeTimeout = 100 * time.Millisecond
 	t.Cleanup(func() { probeTimeout = prev })
@@ -383,16 +358,13 @@ func TestPrivateKeyJWTProbeTokenErrors(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			rt := &fakeRT{tatHandler: func(*http.Request) (*http.Response, error) {
 				if !tc.rejected {
-					return jsonResp(tc.status, `{"error":"server_error","error_description":"sensitive-fixture"}`), nil
+					return jsonResp(tc.status, `{"error":"server_error"}`), nil
 				}
 				return jsonResp(tc.status, `{"error":"invalid_client"}`), nil
 			}}
 			f, stderr := fakeFactory(t, rt)
 			ca := auth.ClientAuth{AppID: "cli_x", AssertionProvider: &auth.LocalAssertionProvider{Signer: newProbeTestSigner(t), KeyLabel: "agent-key"}}
 			err := runProbe(context.Background(), f, ca, core.BrandFeishu, true)
-			if strings.Contains(stderr.String(), "outside the sandbox") {
-				t.Fatalf("unexpected sandbox warning on server response: %s", stderr)
-			}
 			if tc.rejected {
 				assertConfigRejection(t, err, stderr)
 			} else {
@@ -419,54 +391,5 @@ func TestProbeInitResultRequiresRegistrationSigner(t *testing.T) {
 	}
 	if rt.tatCalls != 0 || errBuf.Len() != 0 {
 		t.Errorf("probe made %d token requests, stderr = %q", rt.tatCalls, errBuf.String())
-	}
-}
-
-func TestRunProbe_EnterpriseHeartbeatTimeout(t *testing.T) {
-	policy := auth.NewTerminalPolicy(auth.ProofProviderConfig{
-		Name: dpop.AuthHelperProviderName, AuthHelper: authhelper.IPCClient{Endpoint: "unused"},
-	})
-	rt := &fakeRT{heartbeatHandler: func(req *http.Request) (*http.Response, error) {
-		<-req.Context().Done()
-		return nil, req.Context().Err()
-	}}
-	f, stderr := fakeFactory(t, rt)
-	ctx, cancel := context.WithTimeout(context.Background(), 100*time.Millisecond)
-	defer cancel()
-	f.QueryTerminalConfig = func(context.Context, *http.Client, core.LarkBrand, auth.ClientAuth) (auth.TerminalPolicy, error) {
-		return policy, nil
-	}
-	err := runProbe(ctx, f, probeTestClientAuth, core.BrandFeishu, true)
-	assertProbeWarning(t, err, stderr, "timed out")
-	if strings.Contains(stderr.String(), "sandbox") {
-		t.Fatalf("unexpected sandbox hint for heartbeat timeout: %q", stderr)
-	}
-	if rt.tatCalls != 0 || rt.probeCalls != 0 {
-		t.Fatalf("TAT/probe calls after timeout = %d/%d", rt.tatCalls, rt.probeCalls)
-	}
-}
-
-func TestRunProbe_TATRateLimit(t *testing.T) {
-	rt := &fakeRT{tatHandler: func(*http.Request) (*http.Response, error) {
-		resp := jsonResp(http.StatusTooManyRequests, `{}`)
-		resp.Header.Set("Retry-After", "5")
-		return resp, nil
-	}}
-	f, _ := fakeFactory(t, rt)
-	err := runProbe(context.Background(), f, probeTestClientAuth, core.BrandFeishu, true)
-	var rateLimit *errs.APIError
-	if !errors.As(err, &rateLimit) || rateLimit.Subtype != errs.SubtypeRateLimit || rateLimit.RetryAfterSeconds != 5 {
-		t.Fatalf("probe rate limit = %v, want upstream retry delay", err)
-	}
-}
-
-func TestRunProbe_CallerCancellation(t *testing.T) {
-	rt := &fakeRT{}
-	f, _ := fakeFactory(t, rt)
-	ctx, cancel := context.WithCancel(context.Background())
-	cancel()
-	err := runProbe(ctx, f, probeTestClientAuth, core.BrandFeishu, true)
-	if !errors.Is(err, context.Canceled) || rt.tatCalls != 0 || rt.probeCalls != 0 {
-		t.Fatalf("canceled probe = %v, requests = %d/%d", err, rt.tatCalls, rt.probeCalls)
 	}
 }

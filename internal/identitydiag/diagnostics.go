@@ -127,11 +127,9 @@ func withVerificationError(identity Identity, label string, err error) Identity 
 	}
 	switch problem.Category {
 	case errs.CategoryPolicy:
-		if problem.Hint != "" {
-			identity.Hint = problem.Hint
-			identity.recoveryTarget = ""
-			identity.recoveryError = err
-		}
+		identity.Hint = problem.Hint
+		identity.recoveryTarget = ""
+		identity.recoveryError = err
 	case errs.CategoryNetwork:
 		identity.Message = label + " identity: verify failed: " + problem.Message
 		hint := problem.Hint

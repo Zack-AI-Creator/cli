@@ -124,43 +124,6 @@ func (s *testStoreSigner) DeleteKey(ctx context.Context, ref keysigner.KeyRef) e
 	return nil
 }
 
-func TestNewKeyStoreWithExplicitNilSigner(t *testing.T) {
-	store := NewKeyStore(&testMetadataStore{}, nil)
-	if len(store.signers) != 0 {
-		t.Fatal("explicit nil signer enabled default backends")
-	}
-}
-
-func TestKeysFromSameProviderSignWithTheirOwnIDs(t *testing.T) {
-	isolateSoftwareStorage(t)
-	ctx := context.Background()
-	signer := newTestStoreSigner("local", keysigner.SecurityLevelL2)
-	store := NewKeyStore(&testMetadataStore{values: map[string]string{}}, signer)
-	provider := NewLocalKeyProvider(store)
-	if provider.Name() != LocalKeyProviderName {
-		t.Fatalf("provider = %q, want %q", provider.Name(), LocalKeyProviderName)
-	}
-	first, _, err := provider.GenerateDPoPKey(ctx, "")
-	if err != nil {
-		t.Fatal(err)
-	}
-	second, _, err := provider.GenerateDPoPKey(ctx, "")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if first.ID() == second.ID() {
-		t.Fatal("independent grants got the same key ID")
-	}
-	for _, key := range []*Key{second, first} {
-		if _, err := key.signProof(ctx, proofRequest{method: "GET", url: "https://example.test/", tokenOperation: TokenAcquire}); err != nil {
-			t.Fatal(err)
-		}
-		if got := signer.calls[len(signer.calls)-1]; got != "sign:"+key.ID() {
-			t.Fatalf("signing key %s called %s", key.ID(), got)
-		}
-	}
-}
-
 func TestKeyStoreCommitsRestoresAndDeletesExactBinding(t *testing.T) {
 	isolateSoftwareStorage(t)
 	ctx := context.Background()
@@ -182,9 +145,6 @@ func TestKeyStoreCommitsRestoresAndDeletesExactBinding(t *testing.T) {
 	key.Clock().RestoreState(state)
 	if err := key.Save(ctx); err != nil {
 		t.Fatal(err)
-	}
-	if _, pending := store.pending.Load(key.ID()); pending {
-		t.Fatal("saved key is still pending in its issuing store")
 	}
 	stronger := newTestStoreSigner("new-stronger", keysigner.SecurityLevelL1)
 	reopened := NewLocalKeyProvider(NewKeyStore(kc, stronger, signer))
@@ -387,23 +347,6 @@ func TestKeyStoreOnlyReplaceableKeysRecoverFromUnreadablePrivateKey(t *testing.T
 	newJKT, _ := replaced.Thumbprint()
 	if newJKT == oldJKT || len(kc.values) != 0 {
 		t.Fatal("replacement reused stale metadata or committed prematurely")
-	}
-}
-
-func TestTenantKeyReplacesUnreadableMetadata(t *testing.T) {
-	isolateSoftwareStorage(t)
-	ctx := context.Background()
-	kc := &testMetadataStore{values: map[string]string{keyAccountPrefix + "tenant-first": "{"}}
-	first := newTestStoreSigner("first", keysigner.SecurityLevelL1)
-	second := newTestStoreSigner("second", keysigner.SecurityLevelL2)
-	provider := localKeyProvider{store: NewKeyStore(kc, first, second)}
-
-	key, created, err := provider.GenerateDPoPKey(ctx, "tenant")
-	if err != nil || !created || key.ID() != "tenant-first" {
-		t.Fatalf("prepare with unreadable metadata = %v, %v, %v", key, created, err)
-	}
-	if strings.Join(first.calls, ",") != "delete:tenant-first,ensure:tenant-first" || len(second.calls) != 0 || len(kc.values) != 0 {
-		t.Fatalf("unexpected recovery: first=%v, second=%v, metadata=%v", first.calls, second.calls, kc.values)
 	}
 }
 

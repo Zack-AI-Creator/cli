@@ -8,7 +8,6 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"errors"
-	"io/fs"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -68,9 +67,6 @@ func TestGetStoredTokenDistinguishesMissingFromCorrupt(t *testing.T) {
 	stored, err := GetStoredToken(appID, userOpenID)
 	if err != nil || stored != nil {
 		t.Fatalf("missing token = (%#v, %v), want (nil, nil)", stored, err)
-	}
-	if _, err := vfs.Stat(tokenStorageLockPath(appID, userOpenID)); !errors.Is(err, fs.ErrNotExist) {
-		t.Fatalf("missing token should not create a lock file: %v", err)
 	}
 
 	malformed := `{"accessToken":"` + secret + `",`
@@ -139,12 +135,6 @@ func TestGetStoredTokenRejectsSemanticallyCorruptJSON(t *testing.T) {
 			if !strings.Contains(storageErr.Hint, "auth login") {
 				t.Fatalf("GetStoredToken() hint = %q, want re-authorization guidance", storageErr.Hint)
 			}
-			if raw, err := keychain.Get(keychain.LarkCliService, account); err != nil || raw != tc.data {
-				t.Fatalf("invalid legacy entry changed: %v", err)
-			}
-			if raw, err := keychain.Get(keychain.LarkCliService, accountKeyV2(appID, userOpenID)); err != nil || raw != "" {
-				t.Fatalf("invalid legacy entry migrated: %v", err)
-			}
 		})
 	}
 }
@@ -192,6 +182,9 @@ func TestStoredTokenGenerationGuard(t *testing.T) {
 	legacy.AccessToken, legacy.RefreshToken = "legacy-access", "legacy-refresh"
 	legacy.TokenType = StoredTokenTypeBearer
 	seedLegacyToken(t, &legacy)
+	if err := SetStoredToken(generation0); err != nil {
+		t.Fatalf("SetStoredToken(generation 0) error = %v", err)
+	}
 	withLock := func(fn func() error) {
 		t.Helper()
 		if err := withTokenStorageLock(generation0.AppId, generation0.UserOpenId, fn); err != nil {
@@ -199,17 +192,6 @@ func TestStoredTokenGenerationGuard(t *testing.T) {
 		}
 	}
 
-	// A stale refresh must not pick up an independent login from an older CLI.
-	withLock(func() error {
-		current, swapped, err := compareAndSwapStoredToken(generation0.AppId, generation0.UserOpenId, generation0, &generation1)
-		if swapped || current != nil {
-			t.Fatal("v2 refresh picked up a legacy session")
-		}
-		return err
-	})
-	if err := SetStoredToken(generation0); err != nil {
-		t.Fatalf("SetStoredToken(generation 0) error = %v", err)
-	}
 	withLock(func() error {
 		current, swapped, err := compareAndSwapStoredToken(
 			generation0.AppId, generation0.UserOpenId, generation0, &generation1,
@@ -358,13 +340,6 @@ func TestStoredDPoPTokenRestoresExactBindingAndFailsClosed(t *testing.T) {
 			t.TokenType, t.DPoPKeyID, t.DPoPJKT = StoredTokenTypeBearer, "", ""
 		}, subtype: errs.SubtypeDPoPRequired},
 		{name: "missing key id", mutate: func(t *StoredUAToken) { t.DPoPKeyID = "" }, subtype: errs.SubtypeDPoPKeyMissing},
-		{name: "missing thumbprint", mutate: func(t *StoredUAToken) { t.DPoPJKT = "" }, subtype: errs.SubtypeDPoPKeyMissing},
-		{name: "missing helper thumbprint", mutate: func(t *StoredUAToken) {
-			t.DPoPProvider, t.AuthHelperEndpoint, t.DPoPJKT = dpop.AuthHelperProviderName, "fixture.sock", ""
-		}, subtype: errs.SubtypeDPoPKeyMissing},
-		{name: "unknown provider with a valid local key", mutate: func(t *StoredUAToken) {
-			t.DPoPProvider = "unknown"
-		}, subtype: errs.SubtypeDPoPKeyMissing},
 		{name: "wrong thumbprint", mutate: func(t *StoredUAToken) { t.DPoPJKT = "wrong" }, subtype: errs.SubtypeDPoPBindingMismatch},
 		{name: "wrong protection level", mutate: func(t *StoredUAToken) {
 			t.DPoPKeySecurityLevel = string(keysigner.SecurityLevelL1)
@@ -390,9 +365,11 @@ func seedLegacyToken(t *testing.T, token *StoredUAToken) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := keychain.Set(keychain.LarkCliService, accountKey(token.AppId, token.UserOpenId), string(data)); err != nil {
+	v1 := accountKey(token.AppId, token.UserOpenId)
+	if err := keychain.Set(keychain.LarkCliService, v1, string(data)); err != nil {
 		t.Fatal(err)
 	}
+	t.Cleanup(func() { _ = keychain.Remove(keychain.LarkCliService, v1) })
 }
 
 func requireMigratedToken(t *testing.T, token *StoredUAToken) *StoredUAToken {

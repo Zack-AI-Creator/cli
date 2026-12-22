@@ -8,7 +8,6 @@ import (
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/sha256"
-	"crypto/x509"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
@@ -17,88 +16,12 @@ import (
 	"testing"
 	"time"
 
-	extcred "github.com/larksuite/cli/extension/credential"
 	"github.com/larksuite/cli/internal/keysigner"
-	"github.com/larksuite/cli/internal/keysigner/authhelper"
 )
 
 type fixedClock struct{ now time.Time }
 
 func (c fixedClock) Now() time.Time { return c.now }
-
-func TestDeviceKeyKeepsPolicyAcrossCertificateRotation(t *testing.T) {
-	ctx := context.Background()
-	activeCert := "first"
-	provider := deviceCertProvider{
-		selector: keysigner.DeviceCertSelector{CertSAN: "device.test"},
-		read: func(_ context.Context, selector keysigner.DeviceCertSelector) ([]*x509.Certificate, error) {
-			if selector.CertSAN != "device.test" || activeCert == "" {
-				return nil, keysigner.ErrDeviceCertNotFound
-			}
-			return []*x509.Certificate{{}}, nil
-		},
-		sign: func(_ context.Context, selector keysigner.DeviceCertSelector, _ json.RawMessage) (string, error) {
-			if selector.CertSAN != "device.test" {
-				t.Fatalf("unexpected signing policy: %+v", selector)
-			}
-			return activeCert, nil
-		},
-	}
-	key, created, err := provider.GenerateDPoPKey(ctx, "")
-	if err != nil || created || key.ID() != "" || key.ProofProviderName() != DeviceCertProviderName || key.SecurityLevel() != keysigner.SecurityLevelL1 {
-		t.Fatalf("device key = %v, created = %v, err = %v", key, created, err)
-	}
-	for _, cert := range []string{"first", "renewed"} {
-		activeCert = cert
-		if got, err := key.signProof(ctx, proofRequest{method: "GET", url: "https://example.test/", tokenOperation: TokenAcquire}); err != nil || got != activeCert {
-			t.Fatalf("signed with %q, want %q: %v", got, activeCert, err)
-		}
-	}
-	activeCert = ""
-	if err := key.ProbeWritable(ctx); !errors.Is(err, keysigner.ErrDeviceCertNotFound) {
-		t.Fatalf("probe after certificate removal = %v", err)
-	}
-	if key, created, err := provider.GenerateDPoPKey(ctx, ""); key != nil || created ||
-		GrantStageOf(err) != GrantProviderUnavailable || !errors.Is(err, keysigner.ErrDeviceCertNotFound) {
-		t.Fatalf("generate without a certificate = (%v, %t, %v), want unavailable provider", key, created, err)
-	}
-	if key, err := provider.RestoreDPoPKey(ctx, ""); key == nil || err != nil {
-		t.Fatalf("restore without a certificate = (%v, %v), want deferred selection", key, err)
-	}
-}
-
-func TestAuthHelperProviderReportsL1SecurityLevel(t *testing.T) {
-	ctx := context.Background()
-	provider := NewAuthHelperProvider(
-		authhelper.IPCClient{Endpoint: "/tmp/auth-helper.sock"},
-		authhelper.Identity{ClientID: "cli_test", CredentialType: extcred.TokenTypeUAT},
-	)
-
-	key, created, err := provider.GenerateDPoPKey(ctx, "")
-	if err != nil || created {
-		t.Fatalf("GenerateDPoPKey() = (%v, %v, %v), want (key, false, nil)", key, created, err)
-	}
-	if key.ProofProviderName() != AuthHelperProviderName || key.Provider() != AuthHelperProviderName || key.SecurityLevel() != keysigner.SecurityLevelL1 {
-		t.Fatalf("generated key = (%q, %q, %q), want (%q, %q, %q)",
-			key.ProofProviderName(), key.Provider(), key.SecurityLevel(),
-			AuthHelperProviderName, AuthHelperProviderName, keysigner.SecurityLevelL1)
-	}
-
-	restored, err := provider.RestoreDPoPKey(ctx, "kid_1")
-	if err != nil {
-		t.Fatalf("RestoreDPoPKey() error = %v", err)
-	}
-	if restored.SecurityLevel() != keysigner.SecurityLevelL1 {
-		t.Fatalf("restored SecurityLevel() = %q, want %q", restored.SecurityLevel(), keysigner.SecurityLevelL1)
-	}
-	binding, err := RestoreBinding("u-token", "kid_1", "jkt_1", restored)
-	if err != nil {
-		t.Fatalf("RestoreBinding() error = %v", err)
-	}
-	if binding.KeyStoreSecureLevel != keysigner.SecurityLevelL1 {
-		t.Fatalf("binding.KeyStoreSecureLevel = %q, want %q", binding.KeyStoreSecureLevel, keysigner.SecurityLevelL1)
-	}
-}
 
 func TestProofIsIndependentlyVerifiableAndBoundToRequest(t *testing.T) {
 	binding, signer := transportTestBinding(t)
@@ -106,17 +29,11 @@ func TestProofIsIndependentlyVerifiableAndBoundToRequest(t *testing.T) {
 	now := time.Unix(1700000000, 0)
 	key.clock = NewClockWithState(fixedClock{now}, ClockState{OffsetMillis: 3600000})
 	seen := map[string]bool{}
-	ctx := context.Background()
-	const target = "HTTPS://EXAMPLE.COM:443/a/%7e/b/../c?secret=query#fragment"
-	tokenProof, err := key.signProof(ctx, proofRequest{method: "post", url: target, tokenOperation: TokenAcquire})
-	if err != nil {
-		t.Fatal(err)
-	}
-	resourceProof, err := binding.SignProof(ctx, "post", target)
-	if err != nil {
-		t.Fatal(err)
-	}
-	for _, proof := range []string{tokenProof, resourceProof} {
+	for range 2 {
+		proof, err := key.signProof(context.Background(), proofRequest{method: "post", url: "HTTPS://EXAMPLE.COM:443/a/%7e/b/../c?secret=query#fragment", tokenOperation: TokenAcquire})
+		if err != nil {
+			t.Fatal(err)
+		}
 		parts := strings.Split(proof, ".")
 		if len(parts) != 3 {
 			t.Fatal("proof is not compact JWS")

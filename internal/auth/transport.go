@@ -168,7 +168,7 @@ func (t *SecurityPolicyTransport) tryHandleMCPResponse(result map[string]interfa
 		"data": result["data"], "hint": result["hint"], "cli_hint": result["cli_hint"],
 	})
 	var policy *errs.SecurityPolicyError
-	if errors.As(err, &policy) && (policy.ChallengeURL != "" || policy.Hint != "") {
+	if errors.As(err, &policy) {
 		return policy
 	}
 	return nil

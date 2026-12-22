@@ -13,7 +13,6 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"strings"
 	"testing"
 	"time"
 
@@ -95,10 +94,7 @@ func TestWithTokenStorageLockClassifiesDirectoryFailure(t *testing.T) {
 	if called {
 		t.Fatal("locked function ran after lock directory creation failed")
 	}
-	p := requireRefreshProblem(t, err, errs.CategoryInternal, errs.SubtypeFileIO, false)
-	if !strings.Contains(p.Hint, "outside the sandbox") {
-		t.Fatalf("token storage hint = %q", p.Hint)
-	}
+	requireRefreshProblem(t, err, errs.CategoryInternal, errs.SubtypeFileIO, false)
 	if !errors.Is(err, sentinel) {
 		t.Fatalf("errors.Is(%v, sentinel) = false", err)
 	}

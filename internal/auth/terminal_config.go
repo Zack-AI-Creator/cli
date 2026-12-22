@@ -249,7 +249,7 @@ func readTerminalConfig(resp *http.Response, brand core.LarkBrand, ca ClientAuth
 			providers = append(providers, ProofProviderConfig{Name: dpop.DeviceCertProviderName,
 				DeviceCertSelector: keysigner.DeviceCertSelector{CommonNames: cfg.CommonNames, CertSAN: cfg.CertSAN}})
 		default:
-			return nil, errs.NewInternalError(errs.SubtypeInvalidResponse, "unknown Terminal assertion_type")
+			continue
 		}
 	}
 	return providers, nil
@@ -287,11 +287,8 @@ func (r terminalConfigResponseBody) responseError(resp *http.Response, brand cor
 
 func terminalHelperClient(encoded, platform string) (authhelper.IPCClient, error) {
 	var cfg struct {
-		SchemaVersion    int    `json:"schemaVersion"`
 		CredentialSource string `json:"credentialSource"`
 		Helper           struct {
-			AuthMethod      string `json:"authMethod"`
-			ProtocolVersion int    `json:"protocolVersion"`
 			PlatformConfigs []struct {
 				Platforms []string `json:"platforms"`
 				Transport string   `json:"transport"`
@@ -306,8 +303,8 @@ func terminalHelperClient(encoded, platform string) (authhelper.IPCClient, error
 	if err := json.Unmarshal([]byte(encoded), &cfg); err != nil {
 		return authhelper.IPCClient{}, errs.NewInternalError(errs.SubtypeInvalidResponse, "invalid Terminal application_assertion_config").WithCause(err)
 	}
-	if cfg.SchemaVersion != 1 || cfg.CredentialSource != dpop.AuthHelperProviderName || cfg.Helper.AuthMethod != dpop.AuthHelperProviderName ||
-		cfg.Helper.ProtocolVersion != 1 || len(cfg.Helper.PlatformConfigs) == 0 || cfg.Timeouts.ConnectMS < 0 || cfg.Timeouts.RequestMS < 0 {
+	if cfg.CredentialSource != dpop.AuthHelperProviderName ||
+		len(cfg.Helper.PlatformConfigs) == 0 || cfg.Timeouts.ConnectMS < 0 || cfg.Timeouts.RequestMS < 0 {
 		return authhelper.IPCClient{}, errs.NewInternalError(errs.SubtypeInvalidResponse, "invalid Terminal Auth-Helper configuration")
 	}
 	if platform == "darwin" {

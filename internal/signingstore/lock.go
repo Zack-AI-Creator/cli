@@ -36,6 +36,12 @@ func (l *FileLock) Unlock() error {
 	return l.unlock()
 }
 
+// AcquireStoreFileLock takes only the cross-process lock. The caller prepares
+// the directory, serializes local access and releases the lock with Unlock.
+func AcquireStoreFileLock(ctx context.Context, lockPath string) (*FileLock, error) {
+	return acquireFileLock(ctx, lockPath, storeLockRetryDelay)
+}
+
 // WithStoreLock serializes by the actual lock path. It is not reentrant;
 // fn must not call another store method holding the same path.
 func WithStoreLock(ctx context.Context, lockPath string, fn func() error) (err error) {
@@ -72,7 +78,7 @@ func WithStoreLock(ctx context.Context, lockPath string, fn func() error) (err e
 			WithCause(err).
 			WithHint("%s", storageAccessHint)
 	}
-	fileLock, err := acquireFileLock(lockContext, lockPath, storeLockRetryDelay)
+	fileLock, err := AcquireStoreFileLock(lockContext, lockPath)
 	if errors.Is(err, context.DeadlineExceeded) {
 		return errs.NewInternalError(errs.SubtypeStorage, "timed out waiting for key storage lock").
 			WithRetryable().

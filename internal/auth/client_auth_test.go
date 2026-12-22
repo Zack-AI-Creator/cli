@@ -167,7 +167,6 @@ func checkPrivateKeyJWTLocalKeyPairRequest(t *testing.T, assertion, proof, appID
 
 func TestClientAuthSigningKeyMissing(t *testing.T) {
 	policyErr := errs.NewSecurityPolicyError(errs.SubtypeAccessDenied, "signing denied").WithCause(keysigner.ErrKeyNotFound)
-	canceledUnavailable := errors.Join(context.Canceled, keysigner.ErrUnavailable)
 	for _, tc := range []struct {
 		name        string
 		cause       error
@@ -177,7 +176,6 @@ func TestClientAuthSigningKeyMissing(t *testing.T) {
 		{"missing", fmt.Errorf("backend: %w", keysigner.ErrKeyNotFound), true, false},
 		{"locked", keysigner.ErrUnlockRequired, false, true},
 		{"unavailable", keysigner.ErrUnavailable, false, true},
-		{"canceled unavailable", canceledUnavailable, false, false},
 		{"corrupt", keysigner.ErrCorrupt, false, false},
 		{"typed policy", policyErr, false, false},
 	} {

@@ -389,6 +389,7 @@ func TestAuthLoginRun_MissingRequestedScopeAlignsWithLoginSuccess(t *testing.T) 
 		AppID:       "cli_test",
 		AppSecret:   "secret",
 		Brand:       core.BrandFeishu,
+		DPoPMode:    core.DPoPModeDisabled,
 	})
 
 	reg.Register(&httpmock.Stub{
@@ -500,6 +501,7 @@ func TestAuthLoginRun_DeviceCodeUserInfoFailureCleansScopeCache(t *testing.T) {
 		AppID:       "cli_test",
 		AppSecret:   "secret",
 		Brand:       core.BrandFeishu,
+		DPoPMode:    core.DPoPModeDisabled,
 	})
 	reg.Register(&httpmock.Stub{
 		Method: "POST",

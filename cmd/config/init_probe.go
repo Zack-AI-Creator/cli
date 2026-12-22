@@ -27,9 +27,8 @@ import (
 	"github.com/larksuite/cli/internal/keysigner/authhelper"
 )
 
-// probeTimeout is the total wall-clock budget for the credential probe step
-// (covering both TAT acquisition and the subsequent probe request).
-var probeTimeout = 30 * time.Second
+// probeTimeout covers Terminal discovery, TAT acquisition and the resource probe.
+var probeTimeout = 10 * time.Second
 
 // runProbe reports inconclusive verification once, after the profile is saved.
 func runProbe(parent context.Context, f *cmdutil.Factory, ca auth.ClientAuth, brand core.LarkBrand, verifyOrdinary bool) error {
@@ -50,19 +49,17 @@ func runProbe(parent context.Context, f *cmdutil.Factory, ca auth.ClientAuth, br
 	var netErr net.Error
 	timedOut := errors.Is(err, context.DeadlineExceeded) || (errors.As(err, &netErr) && netErr.Timeout())
 
-	var signingFailure bool
+	signingFailure := errors.Is(err, keysigner.ErrUnavailable) || errors.Is(err, keysigner.ErrUnlockRequired)
 	if p, ok := errs.ProblemOf(err); ok && p.Category != errs.CategoryNetwork {
 		if p.Category != errs.CategoryAuthentication || p.Code != 0 || errors.Is(err, dpop.ErrInvalidProofResponse) {
 			return err
 		}
-		keyAccessDenied := p.Subtype == errs.SubtypeClientAssertionFailed &&
-			errors.Is(err, fs.ErrPermission) && !errors.Is(err, authhelper.ErrProofFailed)
+		keyAccessDenied := p.Subtype == errs.SubtypeClientAssertionFailed && !errors.Is(err, authhelper.ErrProofFailed) &&
+			(signingFailure || errors.Is(err, fs.ErrPermission))
 		if !timedOut && !keyAccessDenied && p.Subtype != errs.SubtypeDPoPClockSyncFailed {
 			return err
 		}
 		signingFailure = p.Subtype == errs.SubtypeDPoPProofFailed || p.Subtype == errs.SubtypeClientAssertionFailed
-	} else {
-		signingFailure = errors.Is(err, keysigner.ErrUnavailable) || errors.Is(err, keysigner.ErrUnlockRequired)
 	}
 
 	// Upstream error text may contain credentials. Report only the operation.
@@ -85,14 +82,17 @@ func probeAppCredentials(parent context.Context, f *cmdutil.Factory, ca auth.Cli
 	if err != nil {
 		return "creating the probe HTTP client", err
 	}
+	ctx, cancel := context.WithTimeout(parent, probeTimeout)
+	defer cancel()
 	var policy auth.TerminalPolicy
 	var lookupErr error
 	if f.QueryTerminalConfig != nil {
-		ctx, cancel := context.WithTimeout(parent, probeTimeout)
 		policy, lookupErr = f.QueryTerminalConfig(ctx, httpClient, brand, ca)
-		cancel()
+		if err := ctx.Err(); err != nil {
+			return "querying Terminal configuration", err
+		}
 		if lookupErr != nil {
-			policy, err = auth.ContinueAfterTerminalLookupFailure(parent, lookupErr, warnings)
+			policy, err = auth.ContinueAfterTerminalLookupFailure(ctx, lookupErr, warnings)
 			if err != nil {
 				return "querying Terminal configuration", err
 			}
@@ -102,8 +102,6 @@ func probeAppCredentials(parent context.Context, f *cmdutil.Factory, ca auth.Cli
 	if !verifyOrdinary && !enterprise && lookupErr == nil {
 		return "", nil
 	}
-	ctx, cancel := context.WithTimeout(parent, probeTimeout)
-	defer cancel()
 	result, err := credential.FetchTAT(ctx, httpClient, brand, ca, core.DPoPModeDisabled, policy, warnings)
 	if err != nil {
 		return "acquiring a tenant access token", err
@@ -135,9 +133,14 @@ func probeAppCredentials(parent context.Context, f *cmdutil.Factory, ca auth.Cli
 	var response struct {
 		Code *int `json:"code"`
 	}
-	data, err := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
+	const maxResponse = 1 << 20
+	data, err := io.ReadAll(io.LimitReader(resp.Body, maxResponse+1))
 	if err != nil {
 		return "reading the resource probe response", err
+	}
+	if len(data) > maxResponse {
+		fmt.Fprintf(warnings, "[lark-cli] [WARN] Resource probe response exceeds 1 MiB (HTTP %d).\n", resp.StatusCode)
+		return "", nil
 	}
 	err = json.Unmarshal(data, &response)
 	if err == nil && resp.StatusCode/100 == 2 && response.Code != nil && *response.Code == 0 {

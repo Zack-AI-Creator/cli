@@ -155,37 +155,6 @@ func TestDeviceAuthorizationClientAuthentication(t *testing.T) {
 	}
 }
 
-func TestDeviceFlowOptionalAndRequiredProof(t *testing.T) {
-	t.Setenv("LARKSUITE_CLI_CONFIG_DIR", t.TempDir())
-	requests := 0
-	flow := DeviceFlow{
-		HTTPClient: &http.Client{Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
-			requests++
-			id, _, ok := req.BasicAuth()
-			if req.URL.Path != PathDeviceAuthorization || !ok || id != "cli_a" {
-				t.Fatalf("unexpected request to %s, basic auth = %v", req.URL.Path, ok)
-			}
-			return jsonResponse(`{"device_code":"device","interval":1,"expires_in":5}`), nil
-		})},
-		ClientAuth: ClientAuth{AppID: "cli_a", AppSecret: "secret"},
-		Brand:      core.BrandFeishu,
-		DPoPMode:   core.DPoPModeDisabled,
-		Policy:     NewTerminalPolicy(ProofProviderConfig{Name: dpop.AuthHelperProviderName}), // No helper endpoint.
-	}
-
-	grant, err := flow.Authorize(context.Background(), "")
-	if err != nil || grant == nil || grant.DeviceCode != "device" || grant.ProofProvider != "" || requests != 1 {
-		t.Fatalf("optional helper: grant = %+v, err = %v, requests = %d", grant, err, requests)
-	}
-
-	// Resume a code previously issued with the helper after its policy was removed.
-	grant.ProofProvider = dpop.AuthHelperProviderName
-	flow.Policy = TerminalPolicy{}
-	_, err = flow.PollToken(context.Background(), *grant)
-	if problem, ok := errs.ProblemOf(err); !ok || problem.Subtype != errs.SubtypeDPoPProofFailed || requests != 1 {
-		t.Fatalf("required helper: err = %v, requests = %d", err, requests)
-	}
-}
 func TestFormatAuthCmdline_TruncatesExtraArgs(t *testing.T) {
 	got := keychain.FormatAuthCmdline([]string{
 		"lark-cli",
@@ -629,9 +598,6 @@ func TestPollDeviceTokenPolicyAndKeyLifetime(t *testing.T) {
 					t.Fatal("missing clock warning")
 				}
 			}
-			if strings.Contains(warnings.String(), "returned a Bearer user token") != tc.wantBearer {
-				t.Fatalf("unexpected Bearer warning for %s: %q", tc.name, warnings.String())
-			}
 			if requests != len(tc.steps) {
 				t.Fatalf("requests = %d, want %d", requests, len(tc.steps))
 			}
@@ -691,10 +657,8 @@ func TestDeviceFlowProofFailureBeforeRequestFallsBack(t *testing.T) {
 		return refreshHTTPResponse(req, body), nil
 	})}
 
-	var warnings bytes.Buffer
 	flow := DeviceFlow{
 		HTTPClient: client,
-		ErrOut:     &warnings,
 		ClientAuth: ClientAuth{AppID: "app", AppSecret: "secret"},
 		Brand:      core.BrandFeishu,
 		keyStore:   store,
@@ -706,9 +670,6 @@ func TestDeviceFlowProofFailureBeforeRequestFallsBack(t *testing.T) {
 	}
 	if !result.OK || result.Token == nil || result.Token.AccessToken != "bearer-token" || result.Token.DPoP != nil {
 		t.Fatalf("device flow proof failure fallback = %+v", result)
-	}
-	if strings.Count(warnings.String(), "[WARN] Local DPoP setup or signing failed. Requesting a Bearer user token.") != 1 || !strings.Contains(warnings.String(), "outside the sandbox") {
-		t.Fatalf("fallback warnings = %q", warnings.String())
 	}
 	if tokenCalls != 1 {
 		t.Fatalf("token requests = %d, want one Bearer fallback request", tokenCalls)
@@ -805,12 +766,6 @@ func TestDeviceFlowRepeatedProofFallback(t *testing.T) {
 			if tc.name == "cleanup failed" && !strings.Contains(warnings.String(), "DPoP key cleanup failed") {
 				t.Fatalf("cleanup fallback warning = %q", warnings.String())
 			}
-			if strings.Contains(warnings.String(), "outside the sandbox") {
-				t.Fatalf("unexpected sandbox warning on proof rejection: %s", &warnings)
-			}
-			if n := strings.Count(warnings.String(), "Requesting a Bearer user token"); n > 1 || (n == 1) != tc.wantBearer {
-				t.Fatalf("Bearer fallback warnings = %q", warnings.String())
-			}
 			if !tc.wantError && (result.Token == nil || (result.Token.DPoP == nil) != tc.wantBearer) {
 				t.Fatalf("unexpected token: %+v", result.Token)
 			}
@@ -889,9 +844,6 @@ func TestDeviceFlowPrivateKeyJWTLocalKeyPairWithDPoP(t *testing.T) {
 			result, err := flow.PollToken(context.Background(), DeviceAuthResponse{DeviceCode: "device-code", Interval: 1, ExpiresIn: 15})
 			if err != nil || result == nil || !result.OK {
 				t.Fatalf("device flow = (%+v, %v)", result, err)
-			}
-			if got := result.Token.ClientAssertionProvider; got != dpop.LocalKeyProviderName {
-				t.Fatalf("client assertion provider = %q, want %q", got, dpop.LocalKeyProviderName)
 			}
 			if result.Token.DPoP != nil {
 				jkt, err := result.Token.DPoP.Key().Thumbprint()

@@ -12,17 +12,16 @@ import (
 	"sync"
 	"time"
 
-	"github.com/gofrs/flock"
 	"github.com/larksuite/cli/errs"
 	"github.com/larksuite/cli/internal/core"
+	"github.com/larksuite/cli/internal/signingstore"
 	"github.com/larksuite/cli/internal/vfs"
 )
 
 const (
-	tokenStorageAccessHint     = "check that local CLI storage is accessible and retry; if sandbox restrictions block access, retry outside the sandbox"
-	tokenStorageLockTimeout    = 60 * time.Second
-	tokenStorageLockRetryDelay = 500 * time.Millisecond
-	tatIssuanceLockTimeout     = 60 * time.Second
+	tokenStorageAccessHint  = "check that local CLI storage is accessible and retry; if sandbox restrictions block access, retry outside the sandbox"
+	tokenStorageLockTimeout = 60 * time.Second
+	tatIssuanceLockTimeout  = 60 * time.Second
 )
 
 var tokenStorageProcessLocks sync.Map
@@ -113,8 +112,7 @@ func withTokenStorageLockContext(ctx context.Context, appID, userOpenID string, 
 			WithHint("%s", tokenStorageAccessHint)
 	}
 
-	fileLock := flock.New(tokenStorageLockPath(appID, userOpenID))
-	locked, err := fileLock.TryLockContext(lockContext, tokenStorageLockRetryDelay)
+	fileLock, err := signingstore.AcquireStoreFileLock(lockContext, tokenStorageLockPath(appID, userOpenID))
 	if err != nil {
 		if errors.Is(err, context.DeadlineExceeded) {
 			return errs.NewInternalError(errs.SubtypeStorage,
@@ -127,13 +125,6 @@ func withTokenStorageLockContext(ctx context.Context, appID, userOpenID string, 
 			"failed to acquire token storage lock for user %q", userOpenID).
 			WithCause(err).
 			WithHint("%s", tokenStorageAccessHint)
-	}
-	if !locked {
-		return errs.NewInternalError(errs.SubtypeStorage,
-			"timed out waiting for token storage lock for user %q", userOpenID).
-			WithRetryable().
-			WithCause(context.DeadlineExceeded).
-			WithHint("Retry the command.")
 	}
 	defer func() {
 		if unlockErr := fileLock.Unlock(); err == nil && unlockErr != nil {

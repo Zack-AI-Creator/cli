@@ -428,8 +428,11 @@ func (f DeviceFlow) pollTokenEndpoint(ctx context.Context, grant DeviceAuthRespo
 			if errors.Is(err, authhelper.ErrProofFailed) {
 				return nil, dpop.MarkGrantSent(err)
 			}
-			if problem, ok := errs.ProblemOf(err); ok && problem.Category == errs.CategoryPolicy {
-				return nil, err
+			if p, ok := errs.ProblemOf(err); ok {
+				if p.Category == errs.CategoryPolicy ||
+					(!p.Retryable && (p.Category == errs.CategoryAuthentication || p.Category == errs.CategoryConfig)) {
+					return nil, err
+				}
 			}
 			if ctx.Err() != nil {
 				return &DeviceFlowResult{OK: false, Error: "expired_token", Message: "Polling was cancelled"}, nil //nolint:nilerr // Cancellation is a device-flow result so callers preserve polling cleanup and output semantics.

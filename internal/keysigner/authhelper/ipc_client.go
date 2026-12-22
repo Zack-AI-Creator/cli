@@ -128,24 +128,6 @@ func IsBindingInvalid(err error) bool {
 	return errors.As(err, &helperErr) && strings.TrimSpace(helperErr.Code) == "binding_invalid"
 }
 
-func helperErrorHint(e *AuthHelperError) string {
-	if e == nil {
-		return ""
-	}
-	switch strings.TrimSpace(e.Code) {
-	case "binding_invalid":
-		return "the Auth-Helper DPoP binding is no longer valid; retry the command or re-authorize"
-	case "sso_login_required":
-		return "complete local enterprise SSO login for Auth-Helper, then retry"
-	case "untrusted_caller":
-		return "Auth-Helper rejected this executable; ensure lark-cli is signed and run outside macOS restricted folders (Desktop, Documents, Downloads), or contact your administrator"
-	case "upstream_unavailable":
-		return "Auth-Helper could not reach its upstream service; check network connectivity and retry"
-	default:
-		return ""
-	}
-}
-
 // ProofError preserves the helper's diagnostic under the caller's proof subtype.
 func ProofError(subtype errs.Subtype, err error) error {
 	if err == nil || errs.IsTyped(err) {
@@ -161,9 +143,6 @@ func ProofError(subtype errs.Subtype, err error) error {
 	if errors.As(err, &helperErr) {
 		if helperErr.Retryable != nil && *helperErr.Retryable {
 			failure.WithRetryable()
-		}
-		if hint := helperErrorHint(helperErr); hint != "" {
-			failure.WithHint("%s", hint)
 		}
 	}
 	if unavailable {
@@ -222,6 +201,10 @@ func callProof[T any](ctx context.Context, c IPCClient, operation string, params
 			return &result, nil
 		}
 		if attempt >= operationMaxRetries || dialFailed || opCtx.Err() != nil {
+			return nil, err
+		}
+		var helperErr *AuthHelperError
+		if errors.As(err, &helperErr) && helperErr.Retryable != nil && !*helperErr.Retryable {
 			return nil, err
 		}
 		if deadline, ok := opCtx.Deadline(); ok && time.Until(deadline) <= operationRetryDelay {

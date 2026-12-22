@@ -37,6 +37,7 @@ func TestAuthLoginRun_DeviceCodeUsesCachedRequestedScopes(t *testing.T) {
 		AppID:       "cli_test",
 		AppSecret:   "secret",
 		Brand:       core.BrandFeishu,
+		DPoPMode:    core.DPoPModeDisabled,
 	})
 
 	reg.Register(&httpmock.Stub{
