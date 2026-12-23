@@ -202,6 +202,10 @@ func TestClientAuthSigningKeyMissing(t *testing.T) {
 						!strings.Contains(problem.Hint, "in a terminal") || !strings.Contains(problem.Hint, "existing-app") || !strings.Contains(problem.Hint, ca.AppID) || strings.Contains(problem.Hint, "--new") {
 						t.Fatalf("missing key error lacks authentication classification or registration hint: %v", err)
 					}
+				} else if errors.Is(tc.cause, keysigner.ErrCorrupt) {
+					if !typed || problem.Category != errs.CategoryAuthentication || problem.Subtype != errs.SubtypeClientAssertionFailed || problem.Retryable || !strings.Contains(problem.Hint, "re-register") {
+						t.Fatalf("corrupt key error lacks authentication classification or registration hint: %v", err)
+					}
 				} else if tc.cause == policyErr {
 					if !typed || problem.Category != errs.CategoryPolicy || problem.Subtype != errs.SubtypeAccessDenied || problem.Hint != "" {
 						t.Fatalf("typed policy error changed: %v", err)

@@ -35,6 +35,8 @@ const (
 	SubtypeDPoPRequired        Subtype = "dpop_required"          // local policy/proof request requires DPoP but the credential is Bearer
 	SubtypeDPoPClockSyncFailed Subtype = "dpop_clock_sync_failed" // server requested iat recovery but clock synchronization failed
 	SubtypeDPoPBindingMismatch Subtype = "dpop_binding_mismatch"  // access token and local key binding are inconsistent
+
+	SubtypeClientAssertionFailed Subtype = "client_assertion_failed"
 )
 
 // CategoryAuthorization subtypes

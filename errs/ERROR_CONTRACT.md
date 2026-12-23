@@ -127,9 +127,11 @@ key was lost locally. The CLI stops private-key JWT authentication and includes
 instructions in `hint` to re-register the signing key for the existing app via
 interactive config init; it does not create a new app, fall back to
 `client_secret`, or recreate the key during authentication. This is distinct from
-`dpop_key_missing`, which concerns the key bound to a DPoP token. Locked,
-unavailable, or corrupt signers retain their
-existing errors rather than being treated as lost keys.
+`dpop_key_missing`, which concerns the key bound to a DPoP token. A corrupt
+registered key returns `authentication/client_assertion_failed` with the same
+re-registration hint. If verification detects corruption after registration,
+`config init` retains the saved profile but exits with an error and no success
+JSON. Locked or unavailable signers retain their existing errors.
 
 Client Assertion public-key rejections use the following classifications in
 registration and the shared API classifier (also used by tenant-token requests).

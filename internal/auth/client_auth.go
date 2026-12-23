@@ -78,13 +78,21 @@ func (c ClientAuth) ApplyClientAssertion(ctx context.Context, form url.Values, a
 		assertion, err = keylesshelper.SignClientAssertionContext(ctx, c.Signer, c.KeyLabel, c.AppID, audience, time.Now())
 	}
 	if err != nil {
-		if _, typed := errs.ProblemOf(err); !typed && errors.Is(err, keysigner.ErrKeyNotFound) {
-			err = errs.NewAuthenticationError(errs.SubtypeSigningKeyMissing,
-				"application signing key is missing; cannot authenticate with private-key JWT").
-				WithHint("run `lark-cli config init --private-key-jwt` in a terminal, choose the existing-app option, and enter app ID %s to re-register its signing key", c.AppID).
-				WithCause(err)
+		var failure *errs.AuthenticationError
+		switch {
+		case errs.IsTyped(err):
+			return false, err
+		case errors.Is(err, keysigner.ErrKeyNotFound):
+			failure = errs.NewAuthenticationError(errs.SubtypeSigningKeyMissing,
+				"application signing key is missing; cannot authenticate with private-key JWT")
+		case errors.Is(err, keysigner.ErrCorrupt):
+			failure = errs.NewAuthenticationError(errs.SubtypeClientAssertionFailed,
+				"application signing key is corrupt; cannot authenticate with private-key JWT")
+		default:
+			return false, err
 		}
-		return false, err
+		return false, failure.WithCause(err).
+			WithHint("run `lark-cli config init --private-key-jwt` in a terminal, choose the existing-app option, and enter app ID %s to re-register its signing key", c.AppID)
 	}
 	form.Set("client_assertion_type", jwt.ClientAssertionType)
 	form.Set("client_assertion", assertion)

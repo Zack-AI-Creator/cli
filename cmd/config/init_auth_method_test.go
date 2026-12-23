@@ -117,14 +117,16 @@ func TestConfigInitPrivateKeyJWTLocalKeyPairRegistration(t *testing.T) {
 		provider      string
 		profile       string
 		targetAppID   string
+		probeErr      error
 	}{
-		{"client secret only", []string{core.AuthMethodClientSecret}, []string{"init"}, keysigner.MacOSKeychainSignerName, "", ""},
-		{"client_secret and private_key_jwt_local_keypair", []string{core.AuthMethodClientSecret, core.AuthMethodPrivateKeyJWTLocalKeyPair}, nil, keysigner.MacOSKeychainSignerName, "", ""},
-		{"private_key_jwt_local_keypair only", []string{core.AuthMethodPrivateKeyJWTLocalKeyPair}, nil, keysigner.MacOSSecureEnclaveSignerName, "prod", ""},
-		{"capabilities omitted", nil, nil, keysigner.MacOSKeychainSignerName, "", ""},
-		{"software fallback uses private_key_jwt_local_keypair", []string{core.AuthMethodPrivateKeyJWTLocalKeyPair}, nil, keysigner.SoftwareSignerName, "", ""},
-		{"existing app", nil, nil, keysigner.MacOSKeychainSignerName, "prod", "cli_test"},
-		{"existing app mismatch", nil, []string{"init", "begin", "poll"}, keysigner.MacOSKeychainSignerName, "", "cli_other"},
+		{"client secret only", []string{core.AuthMethodClientSecret}, []string{"init"}, keysigner.MacOSKeychainSignerName, "", "", nil},
+		{"client_secret and private_key_jwt_local_keypair", []string{core.AuthMethodClientSecret, core.AuthMethodPrivateKeyJWTLocalKeyPair}, nil, keysigner.MacOSKeychainSignerName, "", "", nil},
+		{"private_key_jwt_local_keypair only", []string{core.AuthMethodPrivateKeyJWTLocalKeyPair}, nil, keysigner.MacOSSecureEnclaveSignerName, "prod", "", nil},
+		{"capabilities omitted", nil, nil, keysigner.MacOSKeychainSignerName, "", "", nil},
+		{"software fallback uses private_key_jwt_local_keypair", []string{core.AuthMethodPrivateKeyJWTLocalKeyPair}, nil, keysigner.SoftwareSignerName, "", "", nil},
+		{"existing app", nil, nil, keysigner.MacOSKeychainSignerName, "prod", "cli_test", nil},
+		{"existing app mismatch", nil, []string{"init", "begin", "poll"}, keysigner.MacOSKeychainSignerName, "", "cli_other", nil},
+		{"corrupt signing key after registration", nil, nil, keysigner.MacOSKeychainSignerName, "", "", keysigner.ErrCorrupt},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			clearAgentEnv(t)
@@ -178,6 +180,7 @@ func TestConfigInitPrivateKeyJWTLocalKeyPairRegistration(t *testing.T) {
 					}
 					return jsonResp(200, `{"device_code":"test-device","verification_uri_complete":"https://example.com/verify","expire_in":60,"interval":1}`), nil
 				case "poll":
+					registeredSigner.signErr = tc.probeErr
 					return jsonResp(200, `{"client_id":"cli_test"}`), nil
 				default:
 					t.Fatalf("unexpected registration action: %q", action)
@@ -199,6 +202,16 @@ func TestConfigInitPrivateKeyJWTLocalKeyPairRegistration(t *testing.T) {
 			}
 			cmd.SetArgs(args)
 			err := cmd.ExecuteContext(ctx)
+			if tc.probeErr != nil {
+				assertRegistrationProblem(t, err, tc.probeErr, errs.CategoryAuthentication, errs.SubtypeClientAssertionFailed)
+				if out.Len() != 0 || rt.tatCalls != 0 {
+					t.Fatalf("probe error=%v, stdout=%q, token requests=%d", err, out, rt.tatCalls)
+				}
+				if _, err := vfs.Stat(core.GetConfigPath()); err != nil {
+					t.Fatalf("registered profile was not kept: %v", err)
+				}
+				return
+			}
 			if tc.targetAppID != "" && !strings.Contains(stderr.String(), "clientID="+tc.targetAppID) {
 				t.Fatalf("verification URL missing target app %q (command error: %v)", tc.targetAppID, err)
 			}

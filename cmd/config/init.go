@@ -534,22 +534,19 @@ func probeInitResult(opts *ConfigInitOptions, f *cmdutil.Factory, result *config
 	return nil
 }
 
-func persistAndPrintResult(opts *ConfigInitOptions, f *cmdutil.Factory, result *configInitResult) error {
-	if err := persistInitResult(opts, f, result); err != nil {
-		return err
-	}
+func printInitResult(opts *ConfigInitOptions, result *configInitResult) {
+	out := opts.Factory.IOStreams.Out
 	printLangPreferenceConfirmation(opts)
 	if result.AuthMethod == core.AuthMethodPrivateKeyJWTLocalKeyPair {
-		output.PrintJson(f.IOStreams.Out, map[string]interface{}{
+		output.PrintJson(out, map[string]interface{}{
 			"appId":      result.AppID,
 			"authMethod": result.AuthMethod,
 			"brand":      result.Brand,
 			"kid":        result.KeyID,
 		})
 	} else {
-		output.PrintJson(f.IOStreams.Out, map[string]interface{}{"appId": result.AppID, "appSecret": "****", "brand": result.Brand})
+		output.PrintJson(out, map[string]interface{}{"appId": result.AppID, "appSecret": "****", "brand": result.Brand})
 	}
-	return nil
 }
 
 func configInitRun(opts *ConfigInitOptions) error {
@@ -605,7 +602,11 @@ func configInitRun(opts *ConfigInitOptions) error {
 		if fileErr != nil {
 			return fileErr
 		}
-		return persistAndPrintResult(opts, f, result)
+		if err := persistInitResult(opts, f, result); err != nil {
+			return err
+		}
+		printInitResult(opts, result)
+		return nil
 	}
 
 	// Fail before opening the TUI or starting remote registration.
@@ -661,10 +662,18 @@ func configInitRun(opts *ConfigInitOptions) error {
 		if result == nil {
 			return errs.NewInternalError(errs.SubtypeSDKError, "app creation returned no result")
 		}
-		if err := persistAndPrintResult(opts, f, result); err != nil {
+		if err := persistInitResult(opts, f, result); err != nil {
 			return err
 		}
-		return probeInitResult(opts, f, result)
+		if result.AuthMethod != core.AuthMethodPrivateKeyJWTLocalKeyPair {
+			printInitResult(opts, result)
+			return probeInitResult(opts, f, result)
+		}
+		if err := probeInitResult(opts, f, result); err != nil {
+			return err
+		}
+		printInitResult(opts, result)
+		return nil
 	}
 
 	// Mode 4: Interactive TUI (terminal)
