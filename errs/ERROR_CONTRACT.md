@@ -151,6 +151,13 @@ recovery guidance. The public-key quota code is `1108109`, not `1107010`.
 `1108110` concerns the app's enterprise keyless authentication policy, so its
 error does not invent missing scopes or direct the user to authorize again.
 
+App registration polling accepts credentials only on HTTP 2xx with an absent
+or zero numeric `code` and no OAuth error. A policy `access_denied`, an OAuth
+`access_denied`, or an otherwise unexplained HTTP 401/403 is terminal even
+when the response includes `client_id` or a different tenant brand.
+`authorization_pending` and `slow_down` remain polling signals on HTTP error
+responses; a pending tenant-brand switch is immediate.
+
 > **Note on the `authorization` / `PermissionError` asymmetry.** The wire
 > `type` field uses the RFC 7807 / taxonomy-formal name `"authorization"`,
 > but the Go type is named `PermissionError`. This is deliberate, following

@@ -393,9 +393,13 @@ func classifyRegistrationError(err error, authMethod, targetAppID string) error 
 	}
 	switch {
 	case errors.Is(err, larkauth.ErrRegistrationDeniedByUser):
-		return errs.NewAuthenticationError(errs.SubtypeUnknown, "%v", err).
-			WithHint("%s and approve the authorization request", retryHint).
-			WithCause(err)
+		var denied *errs.AuthenticationError
+		if !errors.As(err, &denied) {
+			denied = errs.NewAuthenticationError(errs.SubtypeUnknown, "%v", err).WithCause(err)
+		}
+		return denied.WithHint("%s and approve the authorization request", retryHint)
+	case errs.IsTyped(err):
+		return err
 	case errors.Is(err, larkauth.ErrRegistrationExpired), errors.Is(err, larkauth.ErrRegistrationTimedOut):
 		return errs.NewAuthenticationError(errs.SubtypeTokenExpired, "%v", err).
 			WithHint("%s and complete the scan before the code expires", retryHint).

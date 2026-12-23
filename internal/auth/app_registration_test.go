@@ -13,6 +13,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/larksuite/cli/errs"
 	"github.com/larksuite/cli/internal/core"
 	testurlrewrite "github.com/larksuite/cli/internal/testutil/urlrewrite"
 	"github.com/smartystreets/goconvey/convey"
@@ -259,7 +260,7 @@ func TestRegisterAppWithDiscovery_DeadlineBoundsInFlightRequests(t *testing.T) {
 func TestRegisterAppWithDiscovery_PollsUntilCredentials(t *testing.T) {
 	responses := []string{
 		`{}`,
-		`{"code":1061045,"msg":"internal service error"}`,
+		`{"code":1061045,"msg":"internal service error","client_id":"not-issued","client_secret":"not-issued"}`,
 		`{"code":1107010,"msg":"not a public-key quota error"}`,
 		`{"client_id":"cli_x","user_info":{"open_id":"ou_x","tenant_brand":"feishu"}}`,
 		`{"client_id":"cli_x","client_secret":"test-secret","user_info":{"open_id":"ou_x","tenant_brand":"feishu"}}`,
@@ -281,6 +282,97 @@ func TestRegisterAppWithDiscovery_PollsUntilCredentials(t *testing.T) {
 	}
 	if result.ClientSecret != "test-secret" || finalBrand != core.BrandFeishu {
 		t.Errorf("result = (%q, %q), want (test-secret, feishu)", result.ClientSecret, finalBrand)
+	}
+}
+
+func TestRegisterAppWithDiscovery_RejectsBeforeAcceptingCredentialsOrSwitching(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		status int
+		body   string
+		code   int
+		reason string
+	}{
+		{"HTTP denial alone", 403, `{"code":0,"msg":"forbidden","client_id":"app"}`, 0, "forbidden"},
+		{"policy denial alone", 200, `{"code":21001,"msg":"denied","client_id":"app"}`, 21001, "denied"},
+		{"denial with ID", 403, `{"code":21001,"msg":"denied","client_id":"app","user_info":{"tenant_brand":"lark"}}`, 21001, "denied"},
+		{"denial without ID", 403, `{"code":21001,"msg":"denied"}`, 21001, "denied"},
+		{"policy guidance", 403, `{"code":21001,"error":{"message":"denied","data":{"cli_hint":"ask the admin"}}}`, 21001, "denied"},
+		{"OAuth policy guidance", 403, `{"code":21001,"error":"access_denied","msg":"denied","error_description":"blocked by policy","cli_hint":"ask the admin"}`, 21001, "blocked by policy"},
+		{"HTTP denial without JSON", 403, `Forbidden`, 0, "403"},
+		{"OAuth denial before brand", 400, `{"code":20096,"error":"access_denied","error_description":"not approved","user_info":{"tenant_brand":"lark"}}`, 20096, "not approved"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			polls := 0
+			client := &http.Client{Transport: roundTripFunc(func(*http.Request) (*http.Response, error) {
+				polls++
+				if polls > 1 {
+					t.Fatal("polled again after a terminal denial")
+				}
+				response := jsonResponse(tc.body)
+				response.StatusCode = tc.status
+				return response, nil
+			})}
+			begin := &AppRegistrationResponse{ExpiresIn: 5, RequestedAuthMethod: core.AuthMethodPrivateKeyJWTLocalKeyPair}
+			result, brand, err := RegisterAppWithDiscovery(context.Background(), client, begin, io.Discard)
+			if result != nil || brand != core.BrandFeishu || err == nil || !strings.Contains(err.Error(), tc.reason) {
+				t.Fatalf("result = %v, brand = %s, err = %v; want denial %q", result, brand, err, tc.reason)
+			}
+			if tc.code != 0 {
+				problem, ok := errs.ProblemOf(err)
+				if !ok || problem.Code != tc.code {
+					t.Fatalf("error = %v, want upstream code %d", err, tc.code)
+				}
+				if tc.code == 21001 && (problem.Category != errs.CategoryPolicy || problem.Subtype != errs.SubtypeAccessDenied) {
+					t.Errorf("problem = %#v, want policy/access_denied", problem)
+				}
+				if strings.HasSuffix(tc.name, "policy guidance") && problem.Hint != "ask the admin" {
+					t.Errorf("hint = %q, want upstream guidance", problem.Hint)
+				}
+			}
+		})
+	}
+}
+
+func TestRegisterAppWithDiscovery_PrivateKeyAcceptsOnlySuccessfulPoll(t *testing.T) {
+	replies := []struct {
+		status int
+		body   string
+	}{
+		{500, `{"client_id":"not-issued"}`},
+		{400, `{"code":20094,"error":"authorization_pending","client_id":"not-issued"}`},
+		{200, `{"code":null,"client_id":"not-issued"}`},
+		{201, `{"code":0,"client_id":"issued"}`},
+	}
+	polls := 0
+	client := &http.Client{Transport: roundTripFunc(func(*http.Request) (*http.Response, error) {
+		if polls == len(replies) {
+			t.Fatal("polled after receiving valid keyless credentials")
+		}
+		reply := replies[polls]
+		polls++
+		response := jsonResponse(reply.body)
+		response.StatusCode = reply.status
+		return response, nil
+	})}
+	begin := &AppRegistrationResponse{ExpiresIn: 5, RequestedAuthMethod: core.AuthMethodPrivateKeyJWTLocalKeyPair}
+	result, _, err := RegisterAppWithDiscovery(context.Background(), client, begin, io.Discard)
+	if err != nil || result == nil || result.ClientID != "issued" || result.ClientSecret != "" || polls != len(replies) {
+		t.Fatalf("result = %v, err = %v, polls = %d", result, err, polls)
+	}
+}
+
+func TestRegisterAppWithDiscovery_SlowDownOnHTTPError(t *testing.T) {
+	client := &http.Client{Transport: roundTripFunc(func(*http.Request) (*http.Response, error) {
+		response := jsonResponse(`{"code":20094,"error":"slow_down","client_id":"not-issued"}`)
+		response.StatusCode = http.StatusBadRequest
+		return response, nil
+	})}
+	var log strings.Builder
+	begin := &AppRegistrationResponse{ExpiresIn: 1, Interval: 1, RequestedAuthMethod: core.AuthMethodPrivateKeyJWTLocalKeyPair}
+	result, _, err := RegisterAppWithDiscovery(context.Background(), client, begin, &log)
+	if result != nil || !errors.Is(err, ErrRegistrationTimedOut) || !strings.Contains(log.String(), "interval increased to 6s") {
+		t.Fatalf("result = %v, err = %v, log = %q", result, err, log.String())
 	}
 }
 
@@ -405,7 +497,9 @@ func TestRegisterAppWithDiscovery_PendingWithTenantSignalSwitches(t *testing.T) 
 	client := &http.Client{Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
 		polledHosts = append(polledHosts, r.URL.Host)
 		if r.URL.Host == "accounts.feishu.cn" {
-			return jsonResponse(`{"error":"authorization_pending","user_info":{"tenant_brand":"lark"}}`), nil
+			response := jsonResponse(`{"code":20094,"error":"authorization_pending","user_info":{"tenant_brand":"lark"}}`)
+			response.StatusCode = http.StatusBadRequest
+			return response, nil
 		}
 		return jsonResponse(`{"client_id":"cli_x","client_secret":"test-secret"}`), nil
 	})}

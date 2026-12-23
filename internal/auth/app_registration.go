@@ -4,6 +4,7 @@
 package auth
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -14,6 +15,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/larksuite/cli/errs"
 	"github.com/larksuite/cli/internal/core"
 	"github.com/larksuite/cli/internal/errclass"
 	"github.com/larksuite/cli/internal/urlrewrite"
@@ -93,15 +95,15 @@ type AppRegistrationResponse struct {
 
 // AppRegistrationResult is the result of a successful app registration poll.
 type AppRegistrationResult struct {
-	ClientID     string
-	ClientSecret string
-	UserInfo     *AppRegUserInfo
+	ClientID     string          `json:"client_id"`
+	ClientSecret string          `json:"client_secret"`
+	UserInfo     *AppRegUserInfo `json:"user_info"`
 }
 
 // AppRegUserInfo contains user info returned from app registration.
 type AppRegUserInfo struct {
-	OpenID      string
-	TenantBrand string // "feishu" or "lark"
+	OpenID      string `json:"open_id"`
+	TenantBrand string `json:"tenant_brand"` // "feishu" or "lark"
 }
 
 // appRegistrationEndpoint returns the brand's accounts registration endpoint.
@@ -338,34 +340,67 @@ func appendVerificationURLFallback(baseURL, cliVersion, targetAppID string) stri
 	return out
 }
 
-// pollOnce performs one ctx-bound poll request and decodes the payload.
-func pollOnce(ctx context.Context, httpClient *http.Client, brand core.LarkBrand, deviceCode string) (map[string]interface{}, error) {
+type registrationPollResponse struct {
+	AppRegistrationResult
+	httpStatus       int
+	Code             *int   `json:"code"`
+	Message          string `json:"msg"`
+	OAuthError       string `json:"error"`
+	ErrorDescription string `json:"error_description"`
+	StatusMessage    string `json:"status_message"`
+}
+
+func pollOnce(ctx context.Context, httpClient *http.Client, brand core.LarkBrand, deviceCode string) (registrationPollResponse, error) {
+	var poll registrationPollResponse
 	form := url.Values{}
 	form.Set("action", "poll")
 	form.Set("device_code", deviceCode)
 
 	req, err := http.NewRequestWithContext(ctx, "POST", appRegistrationEndpoint(brand), strings.NewReader(form.Encode()))
 	if err != nil {
-		return nil, fmt.Errorf("poll request: %w", err)
+		return poll, fmt.Errorf("poll request: %w", err)
 	}
 	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 
 	resp, err := httpClient.Do(req)
 	if err != nil {
-		return nil, fmt.Errorf("poll network error: %w", err)
+		return poll, fmt.Errorf("poll network error: %w", err)
 	}
 	defer resp.Body.Close()
 	logHTTPResponse(resp)
+	poll.httpStatus = resp.StatusCode
 
 	body, err := io.ReadAll(resp.Body)
 	if err != nil {
-		return nil, fmt.Errorf("poll read error: %w", err)
+		return poll, fmt.Errorf("poll read error: %w", err)
 	}
-	var data map[string]interface{}
-	if err := json.Unmarshal(body, &data); err != nil {
-		return nil, fmt.Errorf("poll parse error: %w", err)
+	poll.Code = new(int)
+	err = json.Unmarshal(body, &poll)
+	if err != nil || (poll.Code != nil && *poll.Code != 0) {
+		var envelope map[string]any
+		if json.Unmarshal(body, &envelope) == nil {
+			if detail, ok := envelope["error"].(map[string]any); ok && getInt(envelope, "code", 0) == 0 {
+				envelope["code"] = detail["code"]
+			}
+			policyErr := errclass.BuildAPIError(envelope, errclass.ClassifyContext{})
+			if problem, ok := errs.ProblemOf(policyErr); ok && problem.Category == errs.CategoryPolicy && problem.Subtype == errs.SubtypeAccessDenied {
+				if poll.ErrorDescription != "" {
+					problem.Message = poll.ErrorDescription
+				} else if poll.StatusMessage != "" && poll.Message == "" {
+					problem.Message = poll.StatusMessage
+				}
+				problem.Hint = cmp.Or(problem.Hint, getStr(envelope, "hint"), getStr(envelope, "cli_hint"))
+				return poll, policyErr
+			}
+		}
 	}
-	return data, nil
+	if err != nil {
+		return poll, fmt.Errorf("poll parse error: %w", err)
+	}
+	if poll.Code == nil {
+		return poll, errors.New("poll parse error: null code")
+	}
+	return poll, nil
 }
 
 // RegisterAppWithDiscovery polls for credentials, mirroring the official SDK
@@ -403,87 +438,64 @@ func RegisterAppWithDiscovery(ctx context.Context, httpClient *http.Client, resp
 			return nil, effectiveBrand, registrationContextError(ctx)
 		}
 
-		data, err := pollOnce(ctx, httpClient, currentBrand, resp.DeviceCode)
+		poll, err := pollOnce(ctx, httpClient, currentBrand, resp.DeviceCode)
+		status := poll.httpStatus
+		httpDenied := status == http.StatusForbidden || status == http.StatusUnauthorized
 		if err != nil {
+			if errs.IsSecurityPolicy(err) {
+				return nil, effectiveBrand, err
+			}
+			if httpDenied {
+				return nil, effectiveBrand, errs.NewAPIError(errs.SubtypeUnknown, "app registration failed: HTTP %d", status).WithCause(err)
+			}
 			fmt.Fprintf(errOut, "[lark-cli] [WARN] app-registration: %v\n", err)
 			interval = minInt(interval+1, maxPollIntervalSeconds)
 			continue
 		}
-		remoteErr := appRegistrationRemoteError(data)
-		if remoteErr != nil && errclass.IsClientAssertionPublicKeyError(remoteErr.Code) {
-			return nil, effectiveBrand, remoteErr
+		code := *poll.Code
+		if errclass.IsClientAssertionPublicKeyError(code) {
+			return nil, effectiveBrand, &AppRegistrationRemoteError{Code: code, Description: cmp.Or(poll.Message, poll.ErrorDescription)}
 		}
-
-		// A cross-brand tenant report switches the polled domain (once,
-		// immediately) regardless of the accompanying status — the signal can
-		// arrive alongside authorization_pending, mirroring the official SDK.
-		if !switched {
-			if userInfoRaw, ok := data["user_info"].(map[string]interface{}); ok {
-				if tb := getStr(userInfoRaw, "tenant_brand"); tb != "" {
-					if actual := core.ParseBrand(tb); actual != currentBrand {
-						currentBrand = actual
-						effectiveBrand = actual
-						switched = true
-						waitBeforePoll = false
-						continue
-					}
-				}
-			}
-		}
-
-		errStr := getStr(data, "error")
-		// A successful response carries the client/app id in client_id. Empty, non-error
-		// responses are incomplete rather than terminal, so keep polling below.
-		if errStr == "" {
-			result := &AppRegistrationResult{
-				ClientID:     getStr(data, "client_id"),
-				ClientSecret: getStr(data, "client_secret"),
-			}
-			if userInfoRaw, ok := data["user_info"].(map[string]interface{}); ok {
-				result.UserInfo = &AppRegUserInfo{
-					OpenID:      getStr(userInfoRaw, "open_id"),
-					TenantBrand: getStr(userInfoRaw, "tenant_brand"),
-				}
-			}
-
-			// private_key_jwt_local_keypair succeeds without returning a client secret.
-			// Completion therefore also depends on the requested auth method.
-			if registrationResultComplete(result, resp.RequestedAuthMethod) {
-				// The issuing domain is authoritative; a contradictory final
-				// tenant report is a protocol violation, not a brand override.
-				if result.UserInfo != nil && result.UserInfo.TenantBrand != "" &&
-					core.ParseBrand(result.UserInfo.TenantBrand) != effectiveBrand {
-					return nil, effectiveBrand, fmt.Errorf("app registration returned credentials with a contradictory tenant brand %q", result.UserInfo.TenantBrand)
-				}
-				return result, effectiveBrand, nil
-			}
-			// Incomplete credentials without an error: keep polling.
-			continue
-		}
-
-		switch errStr {
-		case "authorization_pending":
-			continue
-		case "slow_down":
-			interval = minInt(interval+5, maxPollIntervalSeconds)
-			fmt.Fprintf(errOut, "[lark-cli] app-registration: slow_down, interval increased to %ds\n", interval)
-			continue
+		switch poll.OAuthError {
 		case "access_denied":
-			if status := getStr(data, "status_message"); status != "" {
-				return nil, effectiveBrand, fmt.Errorf("%w: %s", ErrRegistrationDenied, status)
+			if reason := cmp.Or(poll.StatusMessage, poll.ErrorDescription, poll.Message); reason != "" {
+				return nil, effectiveBrand, errs.NewAuthenticationError(errs.SubtypeUnknown, "%v: %s", ErrRegistrationDenied, reason).
+					WithCode(code).WithCause(ErrRegistrationDenied)
 			}
-			if errorDescription := getStr(data, "error_description"); errorDescription != "" {
-				return nil, effectiveBrand, fmt.Errorf("%w: %s", ErrRegistrationDenied, errorDescription)
-			}
-			return nil, effectiveBrand, ErrRegistrationDeniedByUser
+			return nil, effectiveBrand, errs.NewAuthenticationError(errs.SubtypeUnknown, "%v", ErrRegistrationDeniedByUser).
+				WithCode(code).WithCause(ErrRegistrationDeniedByUser)
 		case "expired_token", "invalid_grant":
 			return nil, effectiveBrand, ErrRegistrationExpired
+		case "":
+			if httpDenied {
+				return nil, effectiveBrand, errs.NewAPIError(errs.SubtypeUnknown, "app registration failed: HTTP %d: %s", status,
+					cmp.Or(poll.StatusMessage, poll.ErrorDescription, poll.Message, http.StatusText(status))).WithCode(code)
+			}
+		case "authorization_pending", "slow_down":
+		default:
+			return nil, effectiveBrand, errs.NewAuthenticationError(errs.SubtypeUnknown, "app registration failed: %s",
+				cmp.Or(poll.ErrorDescription, poll.Message, poll.OAuthError)).WithCode(code)
 		}
 
-		desc := getStr(data, "error_description")
-		if desc == "" {
-			desc = errStr
+		if !switched && poll.UserInfo != nil && poll.UserInfo.TenantBrand != "" {
+			if actual := core.ParseBrand(poll.UserInfo.TenantBrand); actual != currentBrand {
+				currentBrand = actual
+				effectiveBrand = actual
+				switched = true
+				waitBeforePoll = false
+				continue
+			}
 		}
-		return nil, effectiveBrand, fmt.Errorf("app registration failed: %s", desc)
+		if poll.OAuthError == "slow_down" {
+			interval = minInt(interval+5, maxPollIntervalSeconds)
+			fmt.Fprintf(errOut, "[lark-cli] app-registration: slow_down, interval increased to %ds\n", interval)
+		}
+		if poll.OAuthError != "" || status < 200 || status >= 300 || code != 0 || !registrationResultComplete(&poll.AppRegistrationResult, resp.RequestedAuthMethod) {
+			continue
+		}
+		if poll.UserInfo != nil && poll.UserInfo.TenantBrand != "" && core.ParseBrand(poll.UserInfo.TenantBrand) != effectiveBrand {
+			return nil, effectiveBrand, fmt.Errorf("app registration returned credentials with a contradictory tenant brand %q", poll.UserInfo.TenantBrand)
+		}
+		return &poll.AppRegistrationResult, effectiveBrand, nil
 	}
 }
